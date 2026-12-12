@@ -70,6 +70,15 @@ Each request rescans the selected folder. Use small vaults of up to 500 notes, 5
 
 Treat all visible text as potentially shared with the calling client. Local file access does not prevent a hosted assistant from receiving excerpts. Use only data approved for that client.
 
+### Optional local semantic search
+
+For paraphrases or multilingual queries, `harness semantic "change the delivery address" --vault <folder>` uses a one-shot CPU encoder. The MCP server adds `semantic_notes` when started with a vault and both absolute environment paths below. Leave them unset to keep keyword search independent of Python.
+
+- `ARTURITO_PYTHON` points to a trusted Python executable. The demo used Python 3.12 with NumPy 2.3.5, ONNX Runtime 1.23.2 and tokenizers 0.22.1.
+- `ARTURITO_MODEL_DIR` points to a trusted folder outside the vault with `tokenizer.json` and `model_quint8_avx2.onnx` from [multilingual MiniLM](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2/tree/e8f8c211226b894fcb81acc59f3b34ba3efd5f42). Copy the ONNX file from its onnx subfolder. Optional Python dependencies may live in a packages subfolder of this trusted directory.
+
+Each request encodes up to 500 nonempty sections in memory. It uses the filename, heading and opening passage, truncated to 128 tokens, mean pooling and cosine ranking with a provisional 0.30 cutoff. Long sections can miss evidence near the end. The encoder makes no network calls and saves no index. A hosted client still receives tool outputs. Review results before relying on them.
+
 ## Reproduce the offline evaluation
 
 Run `go run ./cmd/eval` at the repository root. The [synthetic cases](cmd/eval/cases.go) use only Go's standard library and the embedded catalog. No model, database, API credentials or network access are needed with a compatible local Go toolchain.
@@ -124,7 +133,7 @@ In an MCP client that supports local stdio servers, use the absolute path to tha
 
 ## Scope
 
-The host supplies the language model. The harness uses keyword lookup, a hand-authored service graph and an executable rule. The tests compare CLI and MCP outputs. They do not establish the accuracy of an AI assistant's prose. No customer records, live payments, embeddings or model credentials are needed.
+The host supplies the language model. The default harness uses keyword lookup, a hand-authored service graph and an executable rule. Semantic retrieval is optional. The tests compare CLI and MCP outputs. They do not establish the accuracy of an AI assistant's prose. No customer records, live payments or model credentials are needed.
 
 ## Contributing
 

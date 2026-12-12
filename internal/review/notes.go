@@ -138,6 +138,11 @@ func clip(s string, limit int) string {
 	return s
 }
 
+func (p part) hit() Hit {
+	h, s := clip(p.heading, 100), clip(p.body, previewSize)
+	return Hit{p.source, h, p.ref, s, h != p.heading || s != p.body}
+}
+
 func (n Notes) Find(in SearchInput) (Hits, error) {
 	q := terms(in.Query)
 	if len(q) == 0 {
@@ -163,8 +168,7 @@ func (n Notes) Find(in SearchInput) (Hits, error) {
 		if score == 0 {
 			return
 		}
-		h, s := clip(p.heading, 100), clip(p.body, previewSize)
-		top = append(top, candidate{Hit{p.source, h, p.ref, s, h != p.heading || s != p.body}, score})
+		top = append(top, candidate{p.hit(), score})
 		// WalkDir supplies lexical filename order. Keep document order for ties.
 		sort.SliceStable(top, func(i, j int) bool { return top[i].score > top[j].score })
 		if len(top) > maxHits {

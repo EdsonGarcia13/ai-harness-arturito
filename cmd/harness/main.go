@@ -69,7 +69,14 @@ func command(c *review.Catalog) *cobra.Command {
 			}
 			return withNotes(func(notes review.Notes) error { return serve(cmd.Context(), c, &notes) })
 		}}
-	for _, sub := range []*cobra.Command{find, read, server} {
+	semantic := &cobra.Command{Use: "semantic QUERY", Short: "Rank sections by local multilingual embeddings", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return withNotes(func(notes review.Notes) error {
+				out, err := notes.Semantic(review.SearchInput{Query: args[0]})
+				return write(cmd, out, err)
+			})
+		}}
+	for _, sub := range []*cobra.Command{find, read, server, semantic} {
 		sub.Flags().StringVar(&vault, "vault", "", "Read-only Markdown folder for find and read")
 		root.AddCommand(sub)
 	}

@@ -70,6 +70,9 @@ func TestLiveVault(t *testing.T) {
 		t.Fatal(hits)
 	}
 	ref := hits.Matches[0].Ref
+	if review.ModelConfigured() {
+		check("semantic", "Reintentos", "semantic_notes", review.SearchInput{Query: "Reintentos"})
+	}
 	raw := check("read", ref, "read_section", review.SectionInput{Ref: ref})
 	var s review.Section
 	if json.Unmarshal(raw, &s) != nil || s.Text != "Reutiliza la clave." {
