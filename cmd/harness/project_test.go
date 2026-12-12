@@ -12,10 +12,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func TestOptionalProjectMCP(t *testing.T) {
-	if !review.ModelConfigured() {
-		t.Skip("optional local model required")
-	}
+func TestProjectMCP(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
 	exe := filepath.Join(dir, "harness.exe")
@@ -48,7 +45,11 @@ func TestOptionalProjectMCP(t *testing.T) {
 		if err != nil || result.IsError {
 			t.Fatal(result, err)
 		}
-		data, err := exec.CommandContext(ctx, exe, cmd, "--profile", profile, "--", arg).CombinedOutput()
+		args := []string{cmd, "--profile", profile}
+		if q, ok := input.(review.ProjectQuery); ok && q.Exact {
+			args = append(args, "--exact")
+		}
+		data, err := exec.CommandContext(ctx, exe, append(args, "--", arg)...).CombinedOutput()
 		if err != nil {
 			t.Fatal(string(data), err)
 		}
@@ -59,13 +60,19 @@ func TestOptionalProjectMCP(t *testing.T) {
 		return data
 	}
 	var page review.EvidencePage
-	b := check("ask_project", "ask", "OrderConfirmed.v1", review.SearchInput{Query: "OrderConfirmed.v1"})
+	b := check("ask_project", "ask", "OrderConfirmed.v1", review.ProjectQuery{Query: "OrderConfirmed.v1", Exact: true})
 	if err := json.Unmarshal(b, &page); err != nil || len(page.Matches) != 1 {
 		t.Fatal(err, page)
 	}
 	ref := page.Matches[0].Ref
 	check("read_section", "read", ref, review.SectionInput{Ref: ref})
-	check("ask_project", "ask", "After commit", review.SearchInput{Query: "After commit"})
+	b = check("ask_project", "ask", "OrderConfirmed.v2", review.ProjectQuery{Query: "OrderConfirmed.v2", Exact: true})
+	if err := json.Unmarshal(b, &page); err != nil || len(page.Matches) != 0 || page.More {
+		t.Fatal("unexpected version fallback", string(b), err)
+	}
+	if review.ModelConfigured() {
+		check("ask_project", "ask", "After commit", review.ProjectQuery{Query: "After commit"})
+	}
 	if err := exec.CommandContext(ctx, exe, "read", ref, "--profile", profile, "--vault", dir).Run(); err == nil {
 		t.Fatal("accepted ambiguous source")
 	}

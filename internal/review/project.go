@@ -143,12 +143,22 @@ type retrievalMode int
 
 const (
 	hybrid retrievalMode = iota
+	exactOnly
 	semantic
 	indexOnly
 )
 
-func (p *Project) Ask(ctx context.Context, in SearchInput) (EvidencePage, Stats, error) {
-	return p.retrieve(ctx, in, hybrid)
+type ProjectQuery struct {
+	Query string `json:"query" jsonschema:"Project question or a known Markdown heading"`
+	Exact bool   `json:"exact,omitempty" jsonschema:"Only return a unique matching heading. Never substitute a related event or version."`
+}
+
+func (p *Project) Ask(ctx context.Context, in ProjectQuery) (EvidencePage, Stats, error) {
+	mode := hybrid
+	if in.Exact {
+		mode = exactOnly
+	}
+	return p.retrieve(ctx, SearchInput{Query: in.Query}, mode)
 }
 
 // Index updates the local cache without issuing a query or returning note text.
@@ -175,10 +185,13 @@ func (p *Project) retrieve(ctx context.Context, in SearchInput, mode retrievalMo
 		if s.body == "" || len(parts) > 4096 {
 			return
 		}
-		if mode == hybrid && strings.EqualFold(s.heading, strings.TrimSpace(in.Query)) {
+		if (mode == hybrid || mode == exactOnly) && strings.EqualFold(s.heading, strings.TrimSpace(in.Query)) {
 			exact = append(exact, [3]int{len(parts), 0, len([]rune(s.body))})
 		}
 		parts = append(parts, s)
+		if mode == exactOnly {
+			return
+		}
 		title := strings.TrimSuffix(filepath.Base(s.source), filepath.Ext(s.source)) + " / " + s.heading
 		sections = append(sections, [3]string{clip(title, 160), s.heading, s.body})
 	})
@@ -194,6 +207,9 @@ func (p *Project) retrieve(ctx context.Context, in SearchInput, mode retrievalMo
 	if len(exact) == 1 {
 		out, err := evidence(in.Query, parts, exact)
 		return out, Stats{Exact: true}, err
+	}
+	if mode == exactOnly {
+		return page, Stats{}, nil
 	}
 	if !ModelConfigured() {
 		return page, Stats{}, errors.New("configure local Python and EmbeddingGemma 2 paths for semantic retrieval")

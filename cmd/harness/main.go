@@ -35,7 +35,7 @@ func command(c *review.Catalog) *cobra.Command {
 	root := &cobra.Command{Use: "harness", Short: "Arturito | Trace services and review fictional refunds", SilenceUsage: true, SilenceErrors: true}
 	root.CompletionOptions.DisableDefaultCmd = true
 	var vault, profile string
-	var stats bool
+	var stats, exact bool
 	withProject := func(fn func(*review.Project) error) error {
 		if vault != "" || profile == "" {
 			return fmt.Errorf("use --profile alone to select a project")
@@ -50,7 +50,7 @@ func command(c *review.Catalog) *cobra.Command {
 	ask := &cobra.Command{Use: "ask QUERY", Short: "Search one project by terms and local embeddings", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return withProject(func(p *review.Project) error {
-				out, s, err := p.Ask(cmd.Context(), review.SearchInput{Query: args[0]})
+				out, s, err := p.Ask(cmd.Context(), review.ProjectQuery{Query: args[0], Exact: exact})
 				if err != nil {
 					return err
 				}
@@ -63,6 +63,7 @@ func command(c *review.Catalog) *cobra.Command {
 			})
 		}}
 	ask.Flags().BoolVar(&stats, "stats", false, "Report window and embedding counts on stderr")
+	ask.Flags().BoolVar(&exact, "exact", false, "Require a unique heading and skip semantic fallback")
 	index := &cobra.Command{Use: "index", Short: "Refresh a project's local embedding cache", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		return withProject(func(p *review.Project) error {
 			stats, err := p.Index(cmd.Context())

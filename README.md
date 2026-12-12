@@ -7,7 +7,9 @@ Arturito helps an AI coding agent answer engineering questions with evidence. Th
 
 **What changes when a refund goes from $500.00 to $500.01?** An engineer can ask from a terminal or through an AI assistant. Both interfaces run the same Go code, cite the policy, and show which services are involved.
 
-This portfolio lab uses a fictional checkout system and synthetic records. It runs locally without API keys or a database. All tools are read-only.
+This portfolio lab uses a fictional checkout system and synthetic records. The demo runs locally without API keys or a database. Project tools read your notes and can optionally write a local vector cache.
+
+**[Use Arturito on a project](docs/usage.md)** for a runnable local example, guidance on when to retrieve evidence and the controls needed before sharing a service.
 
 ## Try the one-cent test
 
@@ -89,12 +91,14 @@ Create a trusted profile outside the vault and checkout. Relative paths resolve 
 
 ```sh
 harness index --profile /path/to/pilot.profile.json
-harness ask --profile /path/to/pilot.profile.json --stats -- "OrderConfirmed.v1"
+harness ask --profile /path/to/pilot.profile.json --exact --stats -- "OrderConfirmed.v1"
 harness read --profile /path/to/pilot.profile.json --offset 0 REF
 harness mcp --profile /path/to/pilot.profile.json
 ```
 
 Use stable, unique headings for event IDs, decisions, and business rules. An exact match returns one excerpt without embedding or refreshing the index. Duplicate headings for that query produce an ambiguity error. Other queries combine keyword and vector scores. The cosine floor of 0.60 is provisional and high lexical overlap can also qualify a result. Validate a passage before relying on any value or exception.
+
+Use `--exact` or `ask_project` with `{"query":"OrderConfirmed.v1","exact":true}` to require a unique heading. Matching ignores case and surrounding whitespace. A missing heading returns zero matches and duplicate headings raise an error. This path works without the embedding model. Omit the flag to allow hybrid search when there is no heading match.
 
 Project MCP exposes only `ask_project` and `read_section`. Restart to change profiles. Three previews share a 1,600-byte compact JSON budget. Use the returned ref and offset to read a detail page of up to 600 characters. Project scans are limited to 500 Markdown files, 512 KiB each, 8 MiB total and 4,096 nonempty sections or model windows. The encoder timeout is three minutes for queries and 30 minutes for explicit indexing. Split large projects by domain.
 

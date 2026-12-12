@@ -83,7 +83,7 @@ func TestOptionalProjectIndex(t *testing.T) {
 	p := openFixture(t, dir, "pilot", `{"vault":"notes","model":"gemma2","cache":true}`)
 	ask := func() (EvidencePage, Stats) {
 		t.Helper()
-		page, s, err := p.Ask(t.Context(), SearchInput{"TAIL_MARKER_781"})
+		page, s, err := p.Ask(t.Context(), ProjectQuery{Query: "TAIL_MARKER_781"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -142,7 +142,7 @@ func TestOptionalGemmaNoDiskCache(t *testing.T) {
 	}
 	put(t, filepath.Join(dir, "vault", "decisions.md"), "# Data migration\n"+strings.Repeat("Revisión del piloto de migración. ", 220)+"FROZEN_ORDER_9173 requiere verificación manual.")
 	p := openFixture(t, dir, "test", `{"vault":"vault","model":"gemma2","cache":false}`)
-	result, stats, err := p.Ask(t.Context(), SearchInput{"FROZEN_ORDER_9173"})
+	result, stats, err := p.Ask(t.Context(), ProjectQuery{Query: "FROZEN_ORDER_9173"})
 	if err != nil || stats.Windows < 2 || len(result.Matches) != 1 || !strings.Contains(result.Matches[0].Preview, "FROZEN_ORDER_9173") {
 		t.Fatal(result, stats, err)
 	}
@@ -164,7 +164,7 @@ func TestOptionalGemmaProject(t *testing.T) {
 	}
 	put(t, filepath.Join(dir, "docs", "checkout.md"), "# Propiedad de datos\nEl monolito es el único escritor de pedidos.\n# Calendario\nEl lunes hay reunión.")
 	p := openFixture(t, dir, "pilot", `{"vault":"docs","model":"gemma2","cache":true}`)
-	query := SearchInput{"Who writes orders?"}
+	query := ProjectQuery{Query: "Who writes orders?"}
 	first, s, err := p.Ask(t.Context(), query)
 	if err != nil || s.Computed != 2 || len(first.Matches) == 0 || first.Matches[0].Heading != "Propiedad de datos" {
 		t.Fatal(first, s, err)

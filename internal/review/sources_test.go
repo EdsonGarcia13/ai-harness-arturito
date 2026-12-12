@@ -21,7 +21,7 @@ func TestExactProjectLookupAndStaleEvidence(t *testing.T) {
 	put(t, src, "schema1")
 	cfg := fmt.Sprintf(`{"vault":"vault","cache":true,"checks":[{"name":"contract","file":"schema.json","sha256":"%x"}]}`, sha256.Sum256([]byte("schema1")))
 	p := openFixture(t, dir, "orders", cfg)
-	q := SearchInput{" ordercreated.v1 "}
+	q := ProjectQuery{Query: " ordercreated.v1 "}
 	page, s, err := p.Ask(t.Context(), q)
 	if err != nil || !s.Exact || s.Computed != 0 || len(page.Matches) != 1 || page.More || page.Matches[0].Preview != "Require eventId." {
 		t.Fatal(page, s, err)
@@ -30,6 +30,10 @@ func TestExactProjectLookupAndStaleEvidence(t *testing.T) {
 		t.Fatal("unexpected encoder cache")
 	}
 	ref := SectionInput{Ref: page.Matches[0].Ref}
+	q.Exact = true
+	if miss, s, err := p.Ask(t.Context(), ProjectQuery{Query: "OrderCreated.v3", Exact: true}); err != nil || len(miss.Matches) != 0 || miss.More || s != (Stats{}) {
+		t.Fatal("unexpected substitution", miss, s, err)
+	}
 	put(t, filepath.Join(dir, "other.md"), "unrelated")
 	if _, err := p.Read(ref); err != nil {
 		t.Fatal(err)
