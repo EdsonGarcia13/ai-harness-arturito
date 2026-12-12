@@ -34,6 +34,100 @@ func write(cmd *cobra.Command, v any, err error) error {
 func command(c *review.Catalog) *cobra.Command {
 	root := &cobra.Command{Use: "harness", Short: "Arturito | Trace services and review fictional refunds", SilenceUsage: true, SilenceErrors: true}
 	root.CompletionOptions.DisableDefaultCmd = true
+	var vault, profile string
+	var stats, exact bool
+	withProject := func(fn func(*review.Project) error) error {
+		if vault != "" || profile == "" {
+			return fmt.Errorf("use --profile alone to select a project")
+		}
+		p, err := review.OpenProject(profile)
+		if err != nil {
+			return err
+		}
+		defer p.Close()
+		return fn(p)
+	}
+	ask := &cobra.Command{Use: "ask QUERY", Short: "Search one project by terms and local embeddings", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return withProject(func(p *review.Project) error {
+				out, s, err := p.Ask(cmd.Context(), review.ProjectQuery{Query: args[0], Exact: exact})
+				if err != nil {
+					return err
+				}
+				if stats {
+					if err := json.NewEncoder(cmd.ErrOrStderr()).Encode(s); err != nil {
+						return err
+					}
+				}
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(out)
+			})
+		}}
+	ask.Flags().BoolVar(&stats, "stats", false, "Report window and embedding counts on stderr")
+	ask.Flags().BoolVar(&exact, "exact", false, "Require a unique heading and skip semantic fallback")
+	index := &cobra.Command{Use: "index", Short: "Refresh a project's local embedding cache", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		return withProject(func(p *review.Project) error {
+			stats, err := p.Index(cmd.Context())
+			return write(cmd, stats, err)
+		})
+	}}
+	root.AddCommand(ask, index)
+	var offset int
+	withNotes := func(fn func(review.Notes) error) error {
+		if vault == "" {
+			return fn(review.EmbeddedNotes())
+		}
+		folder, err := os.OpenRoot(vault)
+		if err != nil {
+			return fmt.Errorf("cannot open the selected vault directory: %w", err)
+		}
+		defer folder.Close()
+		return fn(review.Notes{Files: folder.FS()})
+	}
+	find := &cobra.Command{Use: "find KEYWORDS", Short: "Find short Markdown excerpts with revision references", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return withNotes(func(notes review.Notes) error {
+				out, err := notes.Find(review.SearchInput{Query: args[0]})
+				return write(cmd, out, err)
+			})
+		}}
+	read := &cobra.Command{Use: "read REF", Short: "Read one section returned by find", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("profile") {
+				return withProject(func(p *review.Project) error {
+					out, err := p.Read(review.SectionInput{Ref: args[0], Offset: offset})
+					return write(cmd, out, err)
+				})
+			}
+			return withNotes(func(notes review.Notes) error {
+				out, err := notes.Read(review.SectionInput{Ref: args[0], Offset: offset})
+				return write(cmd, out, err)
+			})
+		}}
+	read.Flags().IntVar(&offset, "offset", 0, "Character offset from next_offset")
+	server := &cobra.Command{Use: "mcp", Short: "Serve read-only MCP tools over stdin/stdout", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("profile") {
+				return withProject(func(p *review.Project) error { return serveProject(cmd.Context(), p) })
+			}
+			if vault == "" {
+				return serve(cmd.Context(), c, nil)
+			}
+			return withNotes(func(notes review.Notes) error { return serve(cmd.Context(), c, &notes) })
+		}}
+	semantic := &cobra.Command{Use: "semantic QUERY", Short: "Rank sections by local multilingual embeddings", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return withNotes(func(notes review.Notes) error {
+				out, err := notes.Semantic(review.SearchInput{Query: args[0]})
+				return write(cmd, out, err)
+			})
+		}}
+	for _, sub := range []*cobra.Command{ask, index, read, server} {
+		sub.Flags().StringVar(&profile, "profile", "", "Trusted local project JSON outside the vault")
+	}
+	for _, sub := range []*cobra.Command{find, read, server, semantic} {
+		sub.Flags().StringVar(&vault, "vault", "", "Read-only Markdown folder for find and read")
+		root.AddCommand(sub)
+	}
 	root.AddCommand(
 		&cobra.Command{Use: "search KEYWORDS", Short: "Find source documents by keyword", Args: cobra.ExactArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
@@ -54,8 +148,6 @@ func command(c *review.Catalog) *cobra.Command {
 				out, err := c.Refund(review.RefundInput{Cents: cents})
 				return write(cmd, out, err)
 			}},
-		&cobra.Command{Use: "mcp", Short: "Serve read-only MCP tools over stdin/stdout", Args: cobra.NoArgs,
-			RunE: func(cmd *cobra.Command, _ []string) error { return serve(cmd.Context(), c) }},
 	)
 	return root
 }

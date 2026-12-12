@@ -1,0 +1,8 @@
+{
+  "id": "R-01",
+  "version": 1,
+  "currency": "USD",
+  "unit": "cents",
+  "second_review_if": ">",
+  "threshold": 50000
+}

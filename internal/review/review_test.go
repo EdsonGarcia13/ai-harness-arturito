@@ -18,7 +18,7 @@ func TestReview(t *testing.T) {
 	for _, tc := range []struct {
 		amount int64
 		want   string
-	}{{-1, ""}, {0, ""}, {1, "standard_review"}, {50000, "standard_review"}, {50001, "second_reviewer_required"}} {
+	}{{-1, ""}, {0, ""}, {1, "standard_review"}, {49999, "standard_review"}, {50000, "standard_review"}, {50001, "second_reviewer_required"}} {
 		r, err := c.Refund(RefundInput{tc.amount})
 		if (err != nil) != (tc.want == "") || r.Route != tc.want {
 			t.Errorf("amount %d: route %q, error %v", tc.amount, r.Route, err)

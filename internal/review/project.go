@@ -1,0 +1,290 @@
+package review
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+//go:embed project.py
+var projectEncoder string
+
+type Project struct {
+	root   *os.Root
+	notes  Notes
+	cache  string
+	checks []SourceCheck
+}
+
+type profile struct {
+	Vault  string        `json:"vault"`
+	Model  string        `json:"model"`
+	Cache  bool          `json:"cache"`
+	Checks []SourceCheck `json:"checks,omitempty"`
+}
+
+func canonical(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(abs)
+}
+
+// Profiles are trusted local configuration. Only the operator chooses a root.
+func OpenProject(file string) (*Project, error) {
+	path, err := canonical(file)
+	if err != nil {
+		return nil, errors.New("cannot locate project profile")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, 8193))
+	var cfg profile
+	dec := json.NewDecoder(bytes.NewReader(bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf"))))
+	dec.DisallowUnknownFields()
+	if err != nil || len(raw) > 8192 || dec.Decode(&cfg) != nil || dec.Decode(new(any)) != io.EOF || strings.TrimSpace(cfg.Vault) == "" || (cfg.Model != "" && cfg.Model != "gemma2") {
+		return nil, errors.New("invalid profile: specify vault, optional model gemma2, cache and checks")
+	}
+	dir := filepath.Dir(path)
+	if !filepath.IsAbs(cfg.Vault) {
+		cfg.Vault = filepath.Join(dir, cfg.Vault)
+	}
+	vault, err := canonical(cfg.Vault)
+	if err != nil {
+		return nil, errors.New("cannot locate project vault")
+	}
+	if rel, e := filepath.Rel(vault, dir); e == nil && filepath.IsLocal(rel) {
+		return nil, errors.New("keep profiles outside the vault")
+	}
+	p := &Project{checks: cfg.Checks}
+	if err := p.prepareChecks(dir); err != nil {
+		return nil, err
+	}
+	scope := path + "\x00" + vault
+	if cfg.Cache {
+		folder := filepath.Join(dir, ".arturito-cache")
+		if rel, e := filepath.Rel(folder, vault); e == nil && filepath.IsLocal(rel) {
+			return nil, errors.New("vault overlaps cache directory")
+		}
+		if err := os.Mkdir(folder, 0700); err != nil && !os.IsExist(err) {
+			return nil, err
+		}
+		actual, e := canonical(folder)
+		if e != nil || actual != folder {
+			return nil, errors.New("cache must be a local directory without redirects")
+		}
+		key := sha256.Sum256([]byte(scope + "\x00gemma2"))
+		p.cache = filepath.Join(folder, fmt.Sprintf("%x.sqlite3", key[:16]))
+		if fi, e := os.Lstat(p.cache); e == nil && !fi.Mode().IsRegular() || e != nil && !os.IsNotExist(e) {
+			return nil, errors.New("invalid cache file")
+		}
+	}
+	p.root, err = os.OpenRoot(vault)
+	if err != nil {
+		return nil, err
+	}
+	p.notes = Notes{Files: p.root.FS(), scope: scope}
+	return p, nil
+}
+func (p *Project) Close() error { return p.root.Close() }
+func (p *Project) Read(in SectionInput) (Section, error) {
+	if err := p.CheckSources(); err != nil {
+		return Section{}, err
+	}
+	out, err := p.notes.Read(in)
+	if err != nil {
+		return Section{}, err
+	}
+	if short := clip(out.Text, 600); short != out.Text {
+		out.Text = short
+		out.Next = in.Offset + 600
+	}
+	return out, nil
+}
+
+type Passage struct {
+	Source    string `json:"source"`
+	Heading   string `json:"heading"`
+	Ref       string `json:"ref"`
+	Offset    int    `json:"offset,omitempty"`
+	Preview   string `json:"preview"`
+	Truncated bool   `json:"truncated"`
+}
+type EvidencePage struct {
+	Matches []Passage `json:"matches"`
+	More    bool      `json:"more"`
+}
+type Stats struct {
+	Exact    bool `json:"exact_heading,omitempty"`
+	Computed int  `json:"computed"`
+	Windows  int  `json:"windows"`
+}
+type ranking struct {
+	Stats
+	Ranked [][3]int `json:"ranked"`
+	Error  string   `json:"error"`
+}
+
+type retrievalMode int
+
+const (
+	hybrid retrievalMode = iota
+	exactOnly
+	semantic
+	indexOnly
+)
+
+type ProjectQuery struct {
+	Query string `json:"query" jsonschema:"Project question or a known Markdown heading"`
+	Exact bool   `json:"exact,omitempty" jsonschema:"Only return a unique matching heading. Never substitute a related event or version."`
+}
+
+func (p *Project) Ask(ctx context.Context, in ProjectQuery) (EvidencePage, Stats, error) {
+	mode := hybrid
+	if in.Exact {
+		mode = exactOnly
+	}
+	return p.retrieve(ctx, SearchInput{Query: in.Query}, mode)
+}
+
+// Index updates the local cache without issuing a query or returning note text.
+func (p *Project) Index(ctx context.Context) (Stats, error) {
+	if p.cache == "" {
+		return Stats{}, errors.New("index requires a profile with cache enabled")
+	}
+	_, stats, err := p.retrieve(ctx, SearchInput{}, indexOnly)
+	return stats, err
+}
+func (p *Project) retrieve(ctx context.Context, in SearchInput, mode retrievalMode) (EvidencePage, Stats, error) {
+	var result ranking
+	page := EvidencePage{Matches: []Passage{}}
+	if mode != indexOnly && (len(in.Query) > 2048 || strings.TrimSpace(in.Query) == "") {
+		return page, Stats{}, errors.New("provide a query up to 2048 bytes")
+	}
+	if err := p.CheckSources(); err != nil {
+		return page, Stats{}, err
+	}
+	var parts []part
+	var exact [][3]int
+	sections := make([][3]string, 0)
+	err := p.notes.walk(func(s part) {
+		if s.body == "" || len(parts) > 4096 {
+			return
+		}
+		if (mode == hybrid || mode == exactOnly) && strings.EqualFold(s.heading, strings.TrimSpace(in.Query)) {
+			exact = append(exact, [3]int{len(parts), 0, len([]rune(s.body))})
+		}
+		parts = append(parts, s)
+		if mode == exactOnly {
+			return
+		}
+		title := strings.TrimSuffix(filepath.Base(s.source), filepath.Ext(s.source)) + " / " + s.heading
+		sections = append(sections, [3]string{clip(title, 160), s.heading, s.body})
+	})
+	if err != nil {
+		return page, Stats{}, err
+	}
+	if len(parts) > 4096 {
+		return page, Stats{}, errors.New("select a smaller vault: maximum 4096 sections")
+	}
+	if len(exact) > 1 {
+		return page, Stats{}, errors.New("ambiguous heading: inspect the conflicting notes before relying on this rule")
+	}
+	if len(exact) == 1 {
+		out, err := evidence(in.Query, parts, exact)
+		return out, Stats{Exact: true}, err
+	}
+	if mode == exactOnly {
+		return page, Stats{}, nil
+	}
+	if !ModelConfigured() {
+		return page, Stats{}, errors.New("configure local Python and EmbeddingGemma 2 paths for semantic retrieval")
+	}
+	// Empty snapshots also evict vectors for removed sources.
+	input, err := json.Marshal(map[string]any{"sections": sections, "query": in.Query, "semantic_only": mode == semantic, "index_only": mode == indexOnly, "cache": p.cache})
+	if err != nil {
+		return page, Stats{}, err
+	}
+	timeout := 3 * time.Minute
+	if mode == indexOnly {
+		timeout = 30 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Getenv("ARTURITO_PYTHON"), "-I", "-B", "-c", projectEncoder, os.Getenv("ARTURITO_MODEL_DIR"))
+	cmd.Stdin = bytes.NewReader(input)
+	cmd.Env = append(os.Environ(), "TOKENIZERS_PARALLELISM=false")
+	raw, err := cmd.Output()
+	if ctx.Err() != nil {
+		return page, Stats{}, ctx.Err()
+	}
+	if err != nil || json.Unmarshal(raw, &result) != nil {
+		return page, Stats{}, errors.New("project search failed: check pinned ONNX files, Python and cache access, or use a profile with cache disabled")
+	}
+	switch result.Error {
+	case "query":
+		return page, Stats{}, errors.New("shorten the query to fit the embedding model")
+	case "capacity":
+		return page, Stats{}, errors.New("select a smaller vault: maximum 4096 windows")
+	case "":
+	default:
+		return page, Stats{}, errors.New("invalid encoder result")
+	}
+	if err := p.CheckSources(); err != nil {
+		return page, Stats{}, err
+	}
+	out, err := evidence(in.Query, parts, result.Ranked)
+	return out, result.Stats, err
+}
+
+func evidence(query string, parts []part, ranked [][3]int) (EvidencePage, error) {
+	page := EvidencePage{Matches: []Passage{}}
+	for _, row := range ranked {
+		i, start, end := row[0], row[1], row[2]
+		if i < 0 || i >= len(parts) {
+			return EvidencePage{}, errors.New("invalid section index")
+		}
+		part := parts[i]
+		runes := []rune(part.body)
+		if start < 0 || end < start || end > len(runes) {
+			return EvidencePage{}, errors.New("invalid passage offsets")
+		}
+		if len(page.Matches) == 3 {
+			page.More = true
+			break
+		}
+		// Keep an exact long-tail identifier visible even inside a large model window.
+		if end-start > 240 {
+			window := strings.ToLower(string(runes[start:end]))
+			if at := strings.Index(window, strings.ToLower(strings.TrimSpace(query))); at >= 0 {
+				start += max(0, len([]rune(window[:at]))-60)
+			}
+		}
+		preview := clip(string(runes[start:end]), 240)
+		hit := Passage{part.source, clip(part.heading, 90), part.ref, start, preview, start != 0 || preview != part.body}
+		page.Matches = append(page.Matches, hit)
+		if b, _ := json.Marshal(page); len(b) > 1600 {
+			page.Matches = page.Matches[:len(page.Matches)-1]
+			page.More = true
+			if len(page.Matches) == 0 {
+				return page, errors.New("source name or excerpt exceeds the output budget")
+			}
+			break
+		}
+	}
+	return page, nil
+}

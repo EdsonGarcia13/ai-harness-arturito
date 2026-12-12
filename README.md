@@ -7,7 +7,9 @@ Arturito helps an AI coding agent answer engineering questions with evidence. Th
 
 **What changes when a refund goes from $500.00 to $500.01?** An engineer can ask from a terminal or through an AI assistant. Both interfaces run the same Go code, cite the policy, and show which services are involved.
 
-This portfolio lab uses a fictional checkout system and synthetic records. It runs locally without API keys or a database. All tools are read-only.
+This portfolio lab uses a fictional checkout system and synthetic records. The demo runs locally without API keys or a database. Project tools read your notes and can optionally write a local vector cache.
+
+**[Use Arturito on a project](docs/usage.md)** for a runnable local example, guidance on when to retrieve evidence and the controls needed before sharing a service.
 
 ## Try the one-cent test
 
@@ -46,7 +48,90 @@ flowchart LR
 | `trace refunds` | `trace_dependencies` | `{"service":"refunds"}` |
 | `review 50001` | `review_refund` | `{"cents":50001}` |
 
-Search counts distinct matching words and returns source documents. The graph walk follows declared dependencies and returns one shortest path to each reachable service. The review uses integer USD cents and a threshold in Go. The policy text is evidence for the reader. Editing that text alone cannot change the executable rule.
+Search counts distinct matching words and returns source documents. The graph walk follows declared dependencies and returns one shortest path to each reachable service. The review and its displayed policy share a [versioned contract](internal/review/data/policy.json) expressed in integer USD cents. Both interfaces reject a build whose embedded policy note disagrees with the contract.
+
+## Try a local Markdown folder
+
+Use a dedicated folder of synthetic UTF-8 Markdown files. It can also be an Obsidian vault. Start with a file called `Payments.md` containing a heading `## Retries` followed by a short note. No Obsidian plugin or cloud service is required.
+
+```powershell
+$vault = Read-Host "Path to the demo folder"
+if ([string]::IsNullOrWhiteSpace($vault)) { throw "Choose a folder" }
+$found = go run ./cmd/harness find "Retries" --vault $vault | ConvertFrom-Json
+$found.matches
+if ($found.matches.Count) {
+    go run ./cmd/harness read $found.matches[0].ref --vault $vault
+}
+```
+
+With no folder, `find` and `read` use the embedded notes. To enable the two additional MCP tools, launch the server with arguments `mcp --vault <folder>`. Only the operator chooses the root. The model can call `find_notes` with a query and `read_section` with a returned reference. The original `search_knowledge`, `trace_dependencies` and `review_refund` always use the built-in fictional catalog.
+
+Search returns up to five matches with a relative path, heading, revision reference and 140-character preview. Check `more` and `truncated` before drawing conclusions. Read a section in pages of 2,000 characters using `--offset` and the previous `next_offset`. Editing or deleting a file invalidates its old references.
+
+Each request rescans the selected folder. Use small vaults of up to 500 notes, 512 KiB per note and 8 MiB total. The scanner skips dot-prefixed names, symbolic links and directories called Attachments or Adjuntos. It splits simple Markdown headings and leaves wiki links as text. It never follows a link from a note. Notes cannot change the executable policy.
+
+Treat all visible text as potentially shared with the calling client. Local file access does not prevent a hosted assistant from receiving excerpts. Use only data approved for that client.
+
+### Local retrieval with EmbeddingGemma 2
+
+All embedding paths use the text component of EmbeddingGemma 2. The Go keyword commands still work without Python. For semantic search, supply these process settings from a trusted environment.
+
+- `ARTURITO_PYTHON` points to an absolute Python 3.11+ executable with SQLite. Tested on Python 3.12 with NumPy 2.3.5, ONNX Runtime 1.23.2 and tokenizers 0.22.1.
+- `ARTURITO_MODEL_DIR` points to a trusted absolute directory outside the vault. Put `tokenizer.json`, `onnx/model_quantized.onnx` and `onnx/model_quantized.onnx_data` from the [pinned ONNX export](https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/tree/daa72c51243991dfcaf9f9137d2c573d8f7790c0) together directly under its `gemma2` subdirectory. Dependencies can live under its `packages` subdirectory. The encoder checks asset hashes before inference.
+
+Standalone `harness semantic "delivery address" --vault <folder>` and `semantic_notes` use the same 768-dimensional encoder and overlapping 512-token windows in memory. The standalone API ranks by cosine similarity. Use project mode for a persistent cache, hybrid ranking, scoped references and source checks.
+
+### Single-project retrieval
+
+Create a trusted profile outside the vault and checkout. Relative paths resolve from the profile location. For a new profile the model defaults to `gemma2`. Update old profiles explicitly before using them.
+
+```json
+{"vault":"../notes","model":"gemma2","cache":true}
+```
+
+```sh
+harness index --profile /path/to/pilot.profile.json
+harness ask --profile /path/to/pilot.profile.json --exact --stats -- "OrderConfirmed.v1"
+harness read --profile /path/to/pilot.profile.json --offset 0 REF
+harness mcp --profile /path/to/pilot.profile.json
+```
+
+Use stable, unique headings for event IDs, decisions, and business rules. An exact match returns one excerpt without embedding or refreshing the index. Duplicate headings for that query produce an ambiguity error. Other queries combine keyword and vector scores. The cosine floor of 0.60 is provisional and high lexical overlap can also qualify a result. Validate a passage before relying on any value or exception.
+
+Use `--exact` or `ask_project` with `{"query":"OrderConfirmed.v1","exact":true}` to require a unique heading. Matching ignores case and surrounding whitespace. A missing heading returns zero matches and duplicate headings raise an error. This path works without the embedding model. Omit the flag to allow hybrid search when there is no heading match.
+
+Project MCP exposes only `ask_project` and `read_section`. Restart to change profiles. Three previews share a 1,600-byte compact JSON budget. Use the returned ref and offset to read a detail page of up to 600 characters. Project scans are limited to 500 Markdown files, 512 KiB each, 8 MiB total and 4,096 nonempty sections or model windows. The encoder timeout is three minutes for queries and 30 minutes for explicit indexing. Split large projects by domain.
+
+Caching is opt-in. `index` needs caching and returns counts only. It can warm the cache before the first question. Each successful index or hybrid search rescans current notes, computes only missing window vectors and prunes unused entries. Queries are never cached. Stats on stderr distinguish exact matches and newly computed vectors. SQLite files in `.arturito-cache` beside the profile are partitioned by profile path, vault and model. They contain sensitive unencrypted digests and vectors. Retire old caches explicitly. A profile does not isolate other local users or tools. Hosted clients can receive retrieved text.
+
+### Keeping notes current
+
+Optionally add `checks` to a trusted profile. Each item contains a unique `name`, a `file` path to a reviewed local file, and its full hexadecimal `sha256`. Use at most 24 regular files of up to 4 MiB each. Select high-impact inputs such as event schemas, manifests and contract tests. Only the profile can select these files. Their contents are hashed locally and never sent to the encoder.
+
+If any tracked file changes or becomes unavailable, project searches, reads and indexing stop with the corresponding label. Review the change, correct the affected note, run the relevant tests, then update the digest and restart MCP. Never refresh fingerprints automatically. Untracked changes still require review. These checks detect byte changes and do not prove the notes are complete or correct. Standalone vault commands bypass profile checks, so use the project interface for scoped work.
+
+## Reproduce the offline evaluation
+
+Run `go run ./cmd/eval` at the repository root. The [synthetic cases](cmd/eval/cases.go) use only Go's standard library and the embedded catalog. No model, database, API credentials or network access are needed with a compatible local Go toolchain.
+
+| What changes? | Expected result |
+| --- | --- |
+| 49,999 or 50,000 cents | Standard review |
+| 50,001 cents | Second reviewer required |
+| Search for an absent approver record | Empty evidence list |
+| Unknown service or invalid amount | Explicit error |
+
+The JSON report lists inputs, observed routes, sources, dependency paths and errors. A mismatch includes the expected result and causes a nonzero exit. Invalid embedded policies stop the run before scoring. The `checkout-v1` baseline covers 13 cases and 14 scripted calls. The tests also launch a real MCP session separately.
+
+- `response_bytes` counts compact JSON bytes for domain responses. Errors use a single `error` field. The measurement excludes CLI indentation and MCP framing.
+- `domain_ns` times each Go operation once. It excludes startup and serialization. Timing varies across runs.
+- These are scripted checks. They do not score model reasoning, tool selection or token use.
+
+### Change a policy
+
+For an intentional change, review the rule and version in `internal/review/data/policy.json`, then run `go generate ./internal/review` to rebuild the note. Review the diff and independently check the expected decisions in the tests and evaluation cases. Rebuild the CLI and restart any MCP process to load the new files.
+
+To reproduce the failure in a disposable checkout, edit only the words “Above 50,000” in `internal/review/data/policy.md` to “At or above 50,000”. Running `go run ./cmd/eval` should now report a disagreement. Regenerate the note to restore it. A code-only change from `>` to `>=` in the exclusive branch of `requiresSecond` instead fails the `at-limit` case.
 
 ## Ask Arturito
 
@@ -79,7 +164,7 @@ In an MCP client that supports local stdio servers, use the absolute path to tha
 
 ## Scope
 
-The host supplies the language model. The harness uses keyword lookup, a hand-authored service graph and an executable rule. The tests compare CLI and MCP outputs. They do not establish the accuracy of an AI assistant's prose. No customer records, live payments, embeddings or model credentials are needed.
+The host supplies the language model. The default harness uses keyword lookup, a hand-authored service graph and an executable rule. Semantic retrieval is optional. The tests compare CLI and MCP outputs. They do not establish the accuracy of an AI assistant's prose. No customer records, live payments or model credentials are needed.
 
 ## Contributing
 
