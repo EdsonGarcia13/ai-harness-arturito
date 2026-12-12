@@ -87,7 +87,9 @@ Keep a trusted file such as `pilot.profile.json` outside the vault and Git check
 {"vault":"../notes","model":"e5","cache":true}
 ```
 
-Use the same two absolute environment settings as above. In project mode Python 3.11+ needs SQLite and the packages listed above. Select `minilm` for the previous weights or `e5` for [multilingual E5 Small](https://huggingface.co/intfloat/multilingual-e5-small/tree/614241f622f53c4eeff9890bdc4f31cfecc418b3/onnx). Place the latter's `tokenizer.json` and `model_qint8_avx512_vnni.onnx` under `ARTURITO_MODEL_DIR/e5`. The project encoder verifies both files by SHA-256. Use a trusted Python environment and model directory.
+Use the same two absolute environment settings as above. In project mode Python 3.11+ needs SQLite and the packages listed above. Select `minilm` for the previous weights or `e5` for [multilingual E5 Small](https://huggingface.co/intfloat/multilingual-e5-small/tree/614241f622f53c4eeff9890bdc4f31cfecc418b3/onnx). Place the latter's `tokenizer.json` and `model_qint8_avx512_vnni.onnx` under `ARTURITO_MODEL_DIR/e5`. The project encoder verifies model assets by SHA-256. Use a trusted Python environment and model directory.
+
+For a separate experimental profile select `gemma2`. Place `tokenizer.json`, `onnx/model_quantized.onnx` and `onnx/model_quantized.onnx_data` from the [pinned community ONNX export of EmbeddingGemma 2](https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/tree/daa72c51243991dfcaf9f9137d2c573d8f7790c0) together in `ARTURITO_MODEL_DIR/gemma2`. Only text is enabled. This configuration uses search and document prefixes, 768 dimensions and a provisional cosine floor of 0.60. Arturito limits each window to 512 tokens to bound CPU work. Start with a small vault. Cold indexing on a CPU can exceed the timeout well below the window limit. Verify that retrieved text explicitly supports each claim, especially values, versions and identities.
 
 ```sh
 harness ask --profile /path/to/pilot.profile.json --stats -- "OrderConfirmed.v1"

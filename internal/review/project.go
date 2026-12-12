@@ -54,8 +54,8 @@ func OpenProject(file string) (*Project, error) {
 	var cfg profile
 	dec := json.NewDecoder(bytes.NewReader(bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf"))))
 	dec.DisallowUnknownFields()
-	if err != nil || len(raw) > 8192 || dec.Decode(&cfg) != nil || dec.Decode(new(any)) != io.EOF || strings.TrimSpace(cfg.Vault) == "" || (cfg.Model != "minilm" && cfg.Model != "e5") {
-		return nil, errors.New("invalid profile: specify vault, model (minilm or e5) and optional cache")
+	if err != nil || len(raw) > 8192 || dec.Decode(&cfg) != nil || dec.Decode(new(any)) != io.EOF || strings.TrimSpace(cfg.Vault) == "" || (cfg.Model != "minilm" && cfg.Model != "e5" && cfg.Model != "gemma2") {
+		return nil, errors.New("invalid profile: specify vault, model (minilm, e5 or gemma2) and optional cache")
 	}
 	dir := filepath.Dir(path)
 	if !filepath.IsAbs(cfg.Vault) {

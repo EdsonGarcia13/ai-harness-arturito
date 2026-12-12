@@ -14,6 +14,9 @@ import onnxruntime as ort
 import tokenizers
 
 MODELS = {
+    "gemma2": ("gemma2/model_quantized.onnx", 512, 0.60,
+               "d06edd601f851c633a2519304cbeb8dc6170d7ceb61b436625c17fb9b6e74953",
+               "4d777ef5bdc1aa36227abdfb77c3e49e7b9c892d16e1b6bda41c393504828be4"),
     "minilm": ("model_quint8_avx2.onnx", 128, 0.30,
                "98a01d88b7de996cdea58c32ca71208c09968d143798814b2ea09d3439dc334f",
                "2c3387be76557bd40970cec13153b3bbf80407865484b209e655e5e4729076b8"),
@@ -40,8 +43,14 @@ class Encoder:
     def __init__(self, name):
         file, self.limit, self.floor, weights, vocab = MODELS[name]
         self.e5 = name == "e5"
+        self.gemma = name == "gemma2"
+        self.query_prefix = "task: search result | query: " if self.gemma else ("query: " if self.e5 else "")
         self.salt = (weights + vocab + ort.__version__ + tokenizers.__version__ + "/mean-v1").encode()
         model = base / file
+        if self.gemma:
+            data = "278a7ff1248c3618e4bd11a607fc54f7bdc7778854230f3956d3f86bd9db4f3b"
+            verified(model.with_suffix(".onnx_data"), data)
+            self.salt += data.encode()
         opts = ort.SessionOptions()
         opts.intra_op_num_threads = 2
         opts.inter_op_num_threads = 1
@@ -54,9 +63,14 @@ class Encoder:
     def vector(self, tokens):
         # Fixed single-input inference keeps quantization independent of cache hits.
         ids = np.array([tokens], dtype=np.int64)
-        hidden = self.session.run(None, {"input_ids": ids, "attention_mask": np.ones_like(ids),
-                                         "token_type_ids": np.zeros_like(ids)})[0]
-        mean = hidden[0].mean(axis=0)
+        feed = {"input_ids": ids, "attention_mask": np.ones_like(ids)}
+        if self.gemma:
+            for modality in ("image", "video", "audio"):
+                feed[modality + "_features"] = np.empty((0, 512), dtype=np.float32)
+            mean = self.session.run(["sentence_embedding"], feed)[0][0]
+        else:
+            feed["token_type_ids"] = np.zeros_like(ids)
+            mean = self.session.run(None, feed)[0][0].mean(axis=0)
         norm = np.linalg.norm(mean)
         if not np.isfinite(norm) or norm <= 0:
             raise ValueError("invalid model output")
@@ -65,6 +79,10 @@ class Encoder:
     def windows(self, title, body):
         prefix = ("passage: " if self.e5 else "") + title
         head = self.tok.encode(prefix, add_special_tokens=False).ids[:32]
+        first_id, last_id = self.tok.encode("").ids
+        if self.gemma:
+            head = self.tok.encode("title: ", add_special_tokens=False).ids + head
+            head += self.tok.encode(" | text: ", add_special_tokens=False).ids
         encoded = self.tok.encode(body, add_special_tokens=False)
         tokens, offsets = encoded.ids, encoded.offsets
         width = self.limit - len(head) - 2
@@ -72,7 +90,7 @@ class Encoder:
             end = min(start + width, len(tokens))
             first = offsets[start][0] if start else 0
             last = offsets[end - 1][1] if end < len(tokens) else len(body)
-            yield first, last, [0, *head, *tokens[start:end], 2]
+            yield first, last, [first_id, *head, *tokens[start:end], last_id]
             if end == len(tokens):
                 break
 
@@ -80,7 +98,7 @@ class Encoder:
 def search(req, db):
     encoder = Encoder(req["model"])
     query = req["query"].strip()
-    ids = encoder.tok.encode(("query: " if encoder.e5 else "") + query).ids
+    ids = encoder.tok.encode(encoder.query_prefix + query).ids
     if len(ids) > encoder.limit:
         return {"error": "query"}
     qv = encoder.vector(ids)
@@ -103,7 +121,7 @@ def search(req, db):
                 return {"error": "capacity"}
             key = hashlib.sha256(encoder.salt + np.asarray(tokens, dtype="<i4").tobytes()).digest()
             row = db.execute("SELECT data FROM vectors WHERE key=?", (key,)).fetchone()
-            vec = np.frombuffer(row[0], dtype="<f4") if row and len(row[0]) == 1536 else None
+            vec = np.frombuffer(row[0], dtype="<f4") if row and len(row[0]) == qv.size * 4 else None
             if vec is None or not math.isclose(float(np.linalg.norm(vec)), 1, abs_tol=1e-4):
                 vec = encoder.vector(tokens)
                 db.execute("INSERT OR REPLACE INTO vectors VALUES (?,?)", (key, vec.astype("<f4").tobytes()))

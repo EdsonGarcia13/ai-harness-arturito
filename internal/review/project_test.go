@@ -150,3 +150,27 @@ func TestOptionalE5NoDiskCache(t *testing.T) {
 		t.Fatal("cache unexpectedly created")
 	}
 }
+
+func TestOptionalGemmaProject(t *testing.T) {
+	if !ModelConfigured() {
+		t.Skip("optional local encoder required")
+	}
+	if _, err := os.Stat(filepath.Join(os.Getenv("ARTURITO_MODEL_DIR"), "gemma2", "tokenizer.json")); os.IsNotExist(err) {
+		t.Skip("optional EmbeddingGemma 2 model required")
+	}
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "docs"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(dir, "docs", "checkout.md"), "# Propiedad de datos\nEl monolito es el único escritor de pedidos.\n# Calendario\nEl lunes hay reunión.")
+	p := openFixture(t, dir, "pilot", `{"vault":"docs","model":"gemma2","cache":true}`)
+	query := SearchInput{"Who writes orders?"}
+	first, s, err := p.Ask(t.Context(), query)
+	if err != nil || s.Computed != 2 || len(first.Matches) == 0 || first.Matches[0].Heading != "Propiedad de datos" {
+		t.Fatal(first, s, err)
+	}
+	next, s, err := p.Ask(t.Context(), query)
+	if err != nil || s.Computed != 0 || !reflect.DeepEqual(first, next) {
+		t.Fatal(next, s, err)
+	}
+}
