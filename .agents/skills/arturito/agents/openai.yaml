@@ -1,4 +1,4 @@
 interface:
   display_name: "Arturito"
-  short_description: "Trace services and check fictional refunds with evidence"
-  default_prompt: "Use $arturito to review a USD 500.01 refund, explain safe retries and cite the sources."
+  short_description: "Check missing project rules and contracts on demand"
+  default_prompt: "Use $arturito to check which existing constraints affect this change and cite only the relevant evidence."
