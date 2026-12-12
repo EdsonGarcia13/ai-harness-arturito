@@ -17,3 +17,7 @@ jobs:
       - run: test -z "$(gofmt -l cmd internal)"
       - run: go vet ./...
       - run: go test -v ./...
+      - name: Evaluate synthetic checkout cases offline
+        env:
+          GOPROXY: "off"
+        run: go run ./cmd/eval

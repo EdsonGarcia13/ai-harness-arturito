@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -35,10 +37,13 @@ func TestCLIAndMCP(t *testing.T) {
 		input          map[string]any
 	}{
 		{"search", "idempotency", "search_knowledge", map[string]any{"query": "idempotency"}},
+		{"search", "approver", "search_knowledge", map[string]any{"query": "approver"}},
 		{"trace", "refunds", "trace_dependencies", map[string]any{"service": "refunds"}},
+		{"review", "49999", "review_refund", map[string]any{"cents": 49999}},
+		{"review", "50000", "review_refund", map[string]any{"cents": 50000}},
 		{"review", "50001", "review_refund", map[string]any{"cents": 50001}},
 	} {
-		t.Run(tc.cmd, func(t *testing.T) {
+		t.Run(tc.cmd+"/"+tc.arg, func(t *testing.T) {
 			cli, err := exec.CommandContext(ctx, exe, tc.cmd, tc.arg).Output()
 			if err != nil {
 				t.Fatal(err)
@@ -72,5 +77,16 @@ func TestCLIAndMCP(t *testing.T) {
 	}
 	if err := exec.CommandContext(ctx, exe, "review", "12.50").Run(); err == nil {
 		t.Fatal("accepted decimal cents")
+	}
+	for _, bad := range []map[string]any{{"cents": 12.50}, {"currency": "EUR", "cents": 50000}} {
+		res, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "review_refund", Arguments: bad})
+		if err != nil {
+			var rpcErr *jsonrpc.Error
+			if !errors.As(err, &rpcErr) || rpcErr.Code != -32602 {
+				t.Fatalf("expected invalid params, got %v", err)
+			}
+		} else if !res.IsError {
+			t.Fatalf("accepted invalid input %v", bad)
+		}
 	}
 }

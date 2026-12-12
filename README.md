@@ -46,7 +46,30 @@ flowchart LR
 | `trace refunds` | `trace_dependencies` | `{"service":"refunds"}` |
 | `review 50001` | `review_refund` | `{"cents":50001}` |
 
-Search counts distinct matching words and returns source documents. The graph walk follows declared dependencies and returns one shortest path to each reachable service. The review uses integer USD cents and a threshold in Go. The policy text is evidence for the reader. Editing that text alone cannot change the executable rule.
+Search counts distinct matching words and returns source documents. The graph walk follows declared dependencies and returns one shortest path to each reachable service. The review and its displayed policy share a [versioned contract](internal/review/data/policy.json) expressed in integer USD cents. Both interfaces reject a build whose embedded policy note disagrees with the contract.
+
+## Reproduce the offline evaluation
+
+Run `go run ./cmd/eval` at the repository root. The [synthetic cases](cmd/eval/cases.go) use only Go's standard library and the embedded catalog. No model, database, API credentials or network access are needed with a compatible local Go toolchain.
+
+| What changes? | Expected result |
+| --- | --- |
+| 49,999 or 50,000 cents | Standard review |
+| 50,001 cents | Second reviewer required |
+| Search for an absent approver record | Empty evidence list |
+| Unknown service or invalid amount | Explicit error |
+
+The JSON report lists inputs, observed routes, sources, dependency paths and errors. A mismatch includes the expected result and causes a nonzero exit. Invalid embedded policies stop the run before scoring. The `checkout-v1` baseline covers 13 cases and 14 scripted calls. The tests also launch a real MCP session separately.
+
+- `response_bytes` counts compact JSON bytes for domain responses. Errors use a single `error` field. The measurement excludes CLI indentation and MCP framing.
+- `domain_ns` times each Go operation once. It excludes startup and serialization. Timing varies across runs.
+- These are scripted checks. They do not score model reasoning, tool selection or token use.
+
+### Change a policy
+
+For an intentional change, review the rule and version in `internal/review/data/policy.json`, then run `go generate ./internal/review` to rebuild the note. Review the diff and independently check the expected decisions in the tests and evaluation cases. Rebuild the CLI and restart any MCP process to load the new files.
+
+To reproduce the failure in a disposable checkout, edit only the words “Above 50,000” in `internal/review/data/policy.md` to “At or above 50,000”. Running `go run ./cmd/eval` should now report a disagreement. Regenerate the note to restore it. A code-only change from `>` to `>=` in the exclusive branch of `requiresSecond` instead fails the `at-limit` case.
 
 ## Ask Arturito
 

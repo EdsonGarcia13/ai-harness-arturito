@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"sort"
 	"strings"
 	"unicode"
@@ -23,13 +24,26 @@ type Service struct {
 	Dependencies []string `json:"depends_on"`
 }
 type Catalog struct {
+	policy    refundPolicy
 	documents map[string]Evidence
 	services  map[string]Service
 }
 
 func Load() (*Catalog, error) {
+	return loadFrom(data)
+}
+
+func loadFrom(files fs.FS) (*Catalog, error) {
 	c := &Catalog{documents: make(map[string]Evidence)}
-	raw, err := data.ReadFile("data/services.json")
+	raw, err := fs.ReadFile(files, "data/policy.json")
+	if err != nil {
+		return nil, err
+	}
+	c.policy, err = parsePolicy(raw)
+	if err != nil {
+		return nil, err
+	}
+	raw, err = fs.ReadFile(files, "data/services.json")
 	if err != nil {
 		return nil, err
 	}
@@ -44,9 +58,12 @@ func Load() (*Catalog, error) {
 		}
 	}
 	for _, file := range []string{"policy.md", "retries.md", "ledger.md"} {
-		b, err := data.ReadFile("data/" + file)
+		b, err := fs.ReadFile(files, "data/"+file)
 		if err != nil {
 			return nil, err
+		}
+		if file == "policy.md" && strings.ReplaceAll(string(b), "\r\n", "\n") != c.policy.markdown() {
+			return nil, errors.New("policy.md disagrees with policy.json: review R-01 and run go generate ./internal/review")
 		}
 		c.documents[file] = Evidence{"internal/review/data/" + file, strings.TrimSpace(string(b))}
 	}
@@ -144,8 +161,6 @@ type Review struct {
 	Dependencies GraphResult `json:"dependencies"`
 }
 
-const secondReviewThreshold = 50_000
-
 // Refund never executes a transfer or grants approval.
 func (c *Catalog) Refund(in RefundInput) (Review, error) {
 	if in.Cents <= 0 {
@@ -156,7 +171,7 @@ func (c *Catalog) Refund(in RefundInput) (Review, error) {
 		return Review{}, err
 	}
 	route := "standard_review"
-	if in.Cents > secondReviewThreshold {
+	if c.policy.requiresSecond(in.Cents) {
 		route = "second_reviewer_required"
 	}
 	return Review{in.Cents, route, c.documents["policy.md"], deps}, nil
