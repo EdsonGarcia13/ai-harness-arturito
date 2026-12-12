@@ -34,7 +34,36 @@ func write(cmd *cobra.Command, v any, err error) error {
 func command(c *review.Catalog) *cobra.Command {
 	root := &cobra.Command{Use: "harness", Short: "Arturito | Trace services and review fictional refunds", SilenceUsage: true, SilenceErrors: true}
 	root.CompletionOptions.DisableDefaultCmd = true
-	var vault string
+	var vault, profile string
+	var stats bool
+	withProject := func(fn func(*review.Project) error) error {
+		if vault != "" || profile == "" {
+			return fmt.Errorf("use --profile alone to select a project")
+		}
+		p, err := review.OpenProject(profile)
+		if err != nil {
+			return err
+		}
+		defer p.Close()
+		return fn(p)
+	}
+	ask := &cobra.Command{Use: "ask QUERY", Short: "Search one project by terms and local embeddings", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return withProject(func(p *review.Project) error {
+				out, s, err := p.Ask(cmd.Context(), review.SearchInput{Query: args[0]})
+				if err != nil {
+					return err
+				}
+				if stats {
+					if err := json.NewEncoder(cmd.ErrOrStderr()).Encode(s); err != nil {
+						return err
+					}
+				}
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(out)
+			})
+		}}
+	ask.Flags().BoolVar(&stats, "stats", false, "Report window and embedding counts on stderr")
+	root.AddCommand(ask)
 	var offset int
 	withNotes := func(fn func(review.Notes) error) error {
 		if vault == "" {
@@ -56,6 +85,12 @@ func command(c *review.Catalog) *cobra.Command {
 		}}
 	read := &cobra.Command{Use: "read REF", Short: "Read one section returned by find", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("profile") {
+				return withProject(func(p *review.Project) error {
+					out, err := p.Read(review.SectionInput{Ref: args[0], Offset: offset})
+					return write(cmd, out, err)
+				})
+			}
 			return withNotes(func(notes review.Notes) error {
 				out, err := notes.Read(review.SectionInput{Ref: args[0], Offset: offset})
 				return write(cmd, out, err)
@@ -64,6 +99,9 @@ func command(c *review.Catalog) *cobra.Command {
 	read.Flags().IntVar(&offset, "offset", 0, "Character offset from next_offset")
 	server := &cobra.Command{Use: "mcp", Short: "Serve read-only MCP tools over stdin/stdout", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("profile") {
+				return withProject(func(p *review.Project) error { return serveProject(cmd.Context(), p) })
+			}
 			if vault == "" {
 				return serve(cmd.Context(), c, nil)
 			}
@@ -76,6 +114,9 @@ func command(c *review.Catalog) *cobra.Command {
 				return write(cmd, out, err)
 			})
 		}}
+	for _, sub := range []*cobra.Command{ask, read, server} {
+		sub.Flags().StringVar(&profile, "profile", "", "Trusted local project JSON outside the vault")
+	}
 	for _, sub := range []*cobra.Command{find, read, server, semantic} {
 		sub.Flags().StringVar(&vault, "vault", "", "Read-only Markdown folder for find and read")
 		root.AddCommand(sub)

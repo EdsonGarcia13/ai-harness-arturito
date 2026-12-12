@@ -79,6 +79,26 @@ For paraphrases or multilingual queries, `harness semantic "change the delivery 
 
 Each request encodes up to 500 nonempty sections in memory. It uses the filename, heading and opening passage, truncated to 128 tokens, mean pooling and cosine ranking with a provisional 0.30 cutoff. Long sections can miss evidence near the end. The encoder makes no network calls and saves no index. A hosted client still receives tool outputs. Review results before relying on them.
 
+### Single-project retrieval
+
+Keep a trusted file such as `pilot.profile.json` outside the vault and Git checkout. Relative paths resolve from this file. Use a separate private directory per project and synthetic Markdown for testing.
+
+```json
+{"vault":"../notes","model":"e5","cache":true}
+```
+
+Use the same two absolute environment settings as above. In project mode Python 3.11+ needs SQLite and the packages listed above. Select `minilm` for the previous weights or `e5` for [multilingual E5 Small](https://huggingface.co/intfloat/multilingual-e5-small/tree/614241f622f53c4eeff9890bdc4f31cfecc418b3/onnx). Place the latter's `tokenizer.json` and `model_qint8_avx512_vnni.onnx` under `ARTURITO_MODEL_DIR/e5`. The project encoder verifies both files by SHA-256. Use a trusted Python environment and model directory.
+
+```sh
+harness ask --profile /path/to/pilot.profile.json --stats -- "OrderConfirmed.v1"
+harness read --profile /path/to/pilot.profile.json --offset 0 REF
+harness mcp --profile /path/to/pilot.profile.json
+```
+
+Project MCP exposes only `ask_project` and `read_section`. Start a new process to change profiles. Query and passage prefixes are applied for E5. The hybrid ranker combines heading and word matches with normalized cosine scores. Floors of 0.30 for MiniLM and 0.80 for E5 are provisional. Exact terms may qualify passages below the floor. Overlapping windows include the end of long sections. Up to three previews share a 1,600-byte compact JSON budget. Read details in pages of 600 characters using the returned offset. Limits per scan are 500 Markdown files, 512 KiB each, 8 MiB total and 4,096 windows. Cold indexing has a three-minute encoder timeout.
+
+Caching is opt-in. A successful search reconciles the current vault with a SQLite file in `.arturito-cache` beside the profile. Files are partitioned by profile path, vault and model. Stored digests and vectors are sensitive and unencrypted. Queries are encoded separately and never cached. The CLI flag `--stats` reports document windows and newly computed vectors on stderr. With caching disabled SQLite operates in memory. Changes to paths or model can leave old files behind. Retire them according to the project's retention rules. Profile selection limits tool access within one trusted process. It does not isolate other local users or tools. Hosted clients can receive retrieved excerpts.
+
 ## Reproduce the offline evaluation
 
 Run `go run ./cmd/eval` at the repository root. The [synthetic cases](cmd/eval/cases.go) use only Go's standard library and the embedded catalog. No model, database, API credentials or network access are needed with a compatible local Go toolchain.

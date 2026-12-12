@@ -17,6 +17,7 @@ import (
 type Notes struct {
 	Files  fs.FS
 	Prefix string
+	scope  string
 }
 
 func EmbeddedNotes() Notes { return Notes{Files: data, Prefix: "internal/review/"} }
@@ -41,8 +42,8 @@ type Hits struct {
 	More    bool  `json:"more"`
 }
 type SectionInput struct {
-	Ref    string `json:"ref" jsonschema:"Exact revision reference from find_notes"`
-	Offset int    `json:"offset,omitempty" jsonschema:"Character offset from the previous next_offset"`
+	Ref    string `json:"ref" jsonschema:"Exact revision reference from the active search tool"`
+	Offset int    `json:"offset,omitempty" jsonschema:"Character offset from a search match or the previous next_offset"`
 }
 type Section struct {
 	Source  string `json:"source"`
@@ -123,7 +124,13 @@ func (n Notes) walk(visit func(part)) error {
 		if len(b) > maxNote || total > maxTotal {
 			return errors.New("notes exceed 512 KiB per file or 8 MiB total")
 		}
-		splitNote(n.Prefix+name, strings.TrimPrefix(strings.ReplaceAll(string(b), "\r\n", "\n"), "\ufeff"), visit)
+		splitNote(n.Prefix+name, strings.TrimPrefix(strings.ReplaceAll(string(b), "\r\n", "\n"), "\ufeff"), func(p part) {
+			if n.scope != "" {
+				key := sha256.Sum256([]byte(n.scope + "\x00" + p.ref))
+				p.ref = fmt.Sprintf("%x", key[:12])
+			}
+			visit(p)
+		})
 		return nil
 	})
 }
