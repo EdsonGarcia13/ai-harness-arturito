@@ -63,7 +63,13 @@ func command(c *review.Catalog) *cobra.Command {
 			})
 		}}
 	ask.Flags().BoolVar(&stats, "stats", false, "Report window and embedding counts on stderr")
-	root.AddCommand(ask)
+	index := &cobra.Command{Use: "index", Short: "Refresh a project's local embedding cache", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		return withProject(func(p *review.Project) error {
+			stats, err := p.Index(cmd.Context())
+			return write(cmd, stats, err)
+		})
+	}}
+	root.AddCommand(ask, index)
 	var offset int
 	withNotes := func(fn func(review.Notes) error) error {
 		if vault == "" {
@@ -114,7 +120,7 @@ func command(c *review.Catalog) *cobra.Command {
 				return write(cmd, out, err)
 			})
 		}}
-	for _, sub := range []*cobra.Command{ask, read, server} {
+	for _, sub := range []*cobra.Command{ask, index, read, server} {
 		sub.Flags().StringVar(&profile, "profile", "", "Trusted local project JSON outside the vault")
 	}
 	for _, sub := range []*cobra.Command{find, read, server, semantic} {

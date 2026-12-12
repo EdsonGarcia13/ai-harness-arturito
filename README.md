@@ -70,36 +70,41 @@ Each request rescans the selected folder. Use small vaults of up to 500 notes, 5
 
 Treat all visible text as potentially shared with the calling client. Local file access does not prevent a hosted assistant from receiving excerpts. Use only data approved for that client.
 
-### Optional local semantic search
+### Local retrieval with EmbeddingGemma 2
 
-For paraphrases or multilingual queries, `harness semantic "change the delivery address" --vault <folder>` uses a one-shot CPU encoder. The MCP server adds `semantic_notes` when started with a vault and both absolute environment paths below. Leave them unset to keep keyword search independent of Python.
+All embedding paths use the text component of EmbeddingGemma 2. The Go keyword commands still work without Python. For semantic search, supply these process settings from a trusted environment.
 
-- `ARTURITO_PYTHON` points to a trusted Python executable. The demo used Python 3.12 with NumPy 2.3.5, ONNX Runtime 1.23.2 and tokenizers 0.22.1.
-- `ARTURITO_MODEL_DIR` points to a trusted folder outside the vault with `tokenizer.json` and `model_quint8_avx2.onnx` from [multilingual MiniLM](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2/tree/e8f8c211226b894fcb81acc59f3b34ba3efd5f42). Copy the ONNX file from its onnx subfolder. Optional Python dependencies may live in a packages subfolder of this trusted directory.
+- `ARTURITO_PYTHON` points to an absolute Python 3.11+ executable with SQLite. Tested on Python 3.12 with NumPy 2.3.5, ONNX Runtime 1.23.2 and tokenizers 0.22.1.
+- `ARTURITO_MODEL_DIR` points to a trusted absolute directory outside the vault. Put `tokenizer.json`, `onnx/model_quantized.onnx` and `onnx/model_quantized.onnx_data` from the [pinned ONNX export](https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/tree/daa72c51243991dfcaf9f9137d2c573d8f7790c0) together directly under its `gemma2` subdirectory. Dependencies can live under its `packages` subdirectory. The encoder checks asset hashes before inference.
 
-Each request encodes up to 500 nonempty sections in memory. It uses the filename, heading and opening passage, truncated to 128 tokens, mean pooling and cosine ranking with a provisional 0.30 cutoff. Long sections can miss evidence near the end. The encoder makes no network calls and saves no index. A hosted client still receives tool outputs. Review results before relying on them.
+Standalone `harness semantic "delivery address" --vault <folder>` and `semantic_notes` use the same 768-dimensional encoder and overlapping 512-token windows in memory. The standalone API ranks by cosine similarity. Use project mode for a persistent cache, hybrid ranking, scoped references and source checks.
 
 ### Single-project retrieval
 
-Keep a trusted file such as `pilot.profile.json` outside the vault and Git checkout. Relative paths resolve from this file. Use a separate private directory per project and synthetic Markdown for testing.
+Create a trusted profile outside the vault and checkout. Relative paths resolve from the profile location. For a new profile the model defaults to `gemma2`. Update old profiles explicitly before using them.
 
 ```json
-{"vault":"../notes","model":"e5","cache":true}
+{"vault":"../notes","model":"gemma2","cache":true}
 ```
 
-Use the same two absolute environment settings as above. In project mode Python 3.11+ needs SQLite and the packages listed above. Select `minilm` for the previous weights or `e5` for [multilingual E5 Small](https://huggingface.co/intfloat/multilingual-e5-small/tree/614241f622f53c4eeff9890bdc4f31cfecc418b3/onnx). Place the latter's `tokenizer.json` and `model_qint8_avx512_vnni.onnx` under `ARTURITO_MODEL_DIR/e5`. The project encoder verifies model assets by SHA-256. Use a trusted Python environment and model directory.
-
-For a separate experimental profile select `gemma2`. Place `tokenizer.json`, `onnx/model_quantized.onnx` and `onnx/model_quantized.onnx_data` from the [pinned community ONNX export of EmbeddingGemma 2](https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/tree/daa72c51243991dfcaf9f9137d2c573d8f7790c0) together in `ARTURITO_MODEL_DIR/gemma2`. Only text is enabled. This configuration uses search and document prefixes, 768 dimensions and a provisional cosine floor of 0.60. Arturito limits each window to 512 tokens to bound CPU work. Start with a small vault. Cold indexing on a CPU can exceed the timeout well below the window limit. Verify that retrieved text explicitly supports each claim, especially values, versions and identities.
-
 ```sh
+harness index --profile /path/to/pilot.profile.json
 harness ask --profile /path/to/pilot.profile.json --stats -- "OrderConfirmed.v1"
 harness read --profile /path/to/pilot.profile.json --offset 0 REF
 harness mcp --profile /path/to/pilot.profile.json
 ```
 
-Project MCP exposes only `ask_project` and `read_section`. Start a new process to change profiles. Query and passage prefixes are applied for E5. The hybrid ranker combines heading and word matches with normalized cosine scores. Floors of 0.30 for MiniLM and 0.80 for E5 are provisional. Exact terms may qualify passages below the floor. Overlapping windows include the end of long sections. Up to three previews share a 1,600-byte compact JSON budget. Read details in pages of 600 characters using the returned offset. Limits per scan are 500 Markdown files, 512 KiB each, 8 MiB total and 4,096 windows. Cold indexing has a three-minute encoder timeout.
+Use stable, unique headings for event IDs, decisions, and business rules. An exact match returns one excerpt without embedding or refreshing the index. Duplicate headings for that query produce an ambiguity error. Other queries combine keyword and vector scores. The cosine floor of 0.60 is provisional and high lexical overlap can also qualify a result. Validate a passage before relying on any value or exception.
 
-Caching is opt-in. A successful search reconciles the current vault with a SQLite file in `.arturito-cache` beside the profile. Files are partitioned by profile path, vault and model. Stored digests and vectors are sensitive and unencrypted. Queries are encoded separately and never cached. The CLI flag `--stats` reports document windows and newly computed vectors on stderr. With caching disabled SQLite operates in memory. Changes to paths or model can leave old files behind. Retire them according to the project's retention rules. Profile selection limits tool access within one trusted process. It does not isolate other local users or tools. Hosted clients can receive retrieved excerpts.
+Project MCP exposes only `ask_project` and `read_section`. Restart to change profiles. Three previews share a 1,600-byte compact JSON budget. Use the returned ref and offset to read a detail page of up to 600 characters. Project scans are limited to 500 Markdown files, 512 KiB each, 8 MiB total and 4,096 nonempty sections or model windows. The encoder timeout is three minutes for queries and 30 minutes for explicit indexing. Split large projects by domain.
+
+Caching is opt-in. `index` needs caching and returns counts only. It can warm the cache before the first question. Each successful index or hybrid search rescans current notes, computes only missing window vectors and prunes unused entries. Queries are never cached. Stats on stderr distinguish exact matches and newly computed vectors. SQLite files in `.arturito-cache` beside the profile are partitioned by profile path, vault and model. They contain sensitive unencrypted digests and vectors. Retire old caches explicitly. A profile does not isolate other local users or tools. Hosted clients can receive retrieved text.
+
+### Keeping notes current
+
+Optionally add `checks` to a trusted profile. Each item contains a unique `name`, a `file` path to a reviewed local file, and its full hexadecimal `sha256`. Use at most 24 regular files of up to 4 MiB each. Select high-impact inputs such as event schemas, manifests and contract tests. Only the profile can select these files. Their contents are hashed locally and never sent to the encoder.
+
+If any tracked file changes or becomes unavailable, project searches, reads and indexing stop with the corresponding label. Review the change, correct the affected note, run the relevant tests, then update the digest and restart MCP. Never refresh fingerprints automatically. Untracked changes still require review. These checks detect byte changes and do not prove the notes are complete or correct. Standalone vault commands bypass profile checks, so use the project interface for scoped work.
 
 ## Reproduce the offline evaluation
 

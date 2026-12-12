@@ -26,7 +26,7 @@ func TestOptionalProjectMCP(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dir, "notes"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(profile, []byte(`{"vault":"notes","model":"minilm","cache":true}`), 0600); err != nil {
+	if err := os.WriteFile(profile, []byte(`{"vault":"notes","model":"gemma2","cache":true}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "notes", "event.md"), []byte("# OrderConfirmed.v1\nOnly after commit."), 0600); err != nil {
@@ -65,6 +65,7 @@ func TestOptionalProjectMCP(t *testing.T) {
 	}
 	ref := page.Matches[0].Ref
 	check("read_section", "read", ref, review.SectionInput{Ref: ref})
+	check("ask_project", "ask", "After commit", review.SearchInput{Query: "After commit"})
 	if err := exec.CommandContext(ctx, exe, "read", ref, "--profile", profile, "--vault", dir).Run(); err == nil {
 		t.Fatal("accepted ambiguous source")
 	}

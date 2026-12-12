@@ -13,3 +13,17 @@
 *.profile.json
 .arturito-cache/
 *.sqlite3*
+*.onnx
+*.onnx_data
+*.safetensors
+*.gguf
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.profile.json.*
+**/.obsidian/
+/perfiles/
+/local-model/
+/vaults/
+/Arturito-Plan.md

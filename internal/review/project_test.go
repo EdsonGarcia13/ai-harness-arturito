@@ -38,9 +38,9 @@ func TestProfileScope(t *testing.T) {
 		}
 		put(t, filepath.Join(root, v, "note.md"), "# Pilot\n"+strings.Repeat("ñ", 605))
 	}
-	a := openFixture(t, root, "one", `{"vault":"a","model":"e5","cache":true}`)
-	b := openFixture(t, root, "two", `{"vault":"b","model":"e5","cache":true}`)
-	c := openFixture(t, root, "off", `{"vault":"a","model":"minilm"}`)
+	a := openFixture(t, root, "one", `{"vault":"a","model":"gemma2","cache":true}`)
+	b := openFixture(t, root, "two", `{"vault":"b","model":"gemma2","cache":true}`)
+	c := openFixture(t, root, "off", `{"vault":"a","model":"gemma2"}`)
 	if a.cache == b.cache || c.cache != "" {
 		t.Fatal("cache scope")
 	}
@@ -58,7 +58,7 @@ func TestProfileScope(t *testing.T) {
 			t.Fatal("cross-profile reference")
 		}
 	}
-	for _, bad := range []string{`{}`, `{"vault":"a","model":"xx"}`, `{"vault":"a","model":"e5","other":true}`, `{"vault":".","model":"e5"}`, `{"vault":"a","model":"e5"}{}`} {
+	for _, bad := range []string{`{}`, `{"vault":"a","model":"xx"}`, `{"vault":"a","model":"gemma2","other":true}`, `{"vault":".","model":"gemma2"}`, `{"vault":"a","model":"gemma2"}{}`} {
 		path := filepath.Join(root, "bad.json")
 		put(t, path, bad)
 		if p, err := OpenProject(path); err == nil {
@@ -80,7 +80,7 @@ func TestOptionalProjectIndex(t *testing.T) {
 	path := filepath.Join(vault, "migration.md")
 	text := "# Notes\n" + strings.Repeat("La proyección avanza por etapas. ", 100) + "TAIL_MARKER_781 se debe verificar.\n# Other\n"
 	put(t, path, text+"Primera versión")
-	p := openFixture(t, dir, "pilot", `{"vault":"notes","model":"minilm","cache":true}`)
+	p := openFixture(t, dir, "pilot", `{"vault":"notes","model":"gemma2","cache":true}`)
 	ask := func() (EvidencePage, Stats) {
 		t.Helper()
 		page, s, err := p.Ask(t.Context(), SearchInput{"TAIL_MARKER_781"})
@@ -114,8 +114,8 @@ func TestOptionalProjectIndex(t *testing.T) {
 	if _, err := p.Read(SectionInput{Ref: hit.Ref}); err == nil {
 		t.Fatal("stale")
 	}
-	if _, s := ask(); s.Computed != 1 {
-		t.Fatal(s)
+	if s, err := p.Index(t.Context()); err != nil || s.Computed != 1 {
+		t.Fatal(s, err)
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
@@ -129,19 +129,19 @@ func TestOptionalProjectIndex(t *testing.T) {
 	}
 }
 
-func TestOptionalE5NoDiskCache(t *testing.T) {
+func TestOptionalGemmaNoDiskCache(t *testing.T) {
 	if !ModelConfigured() {
 		t.Skip("optional local encoder required")
 	}
-	if _, err := os.Stat(filepath.Join(os.Getenv("ARTURITO_MODEL_DIR"), "e5", "tokenizer.json")); os.IsNotExist(err) {
-		t.Skip("optional E5 model required")
+	if _, err := os.Stat(filepath.Join(os.Getenv("ARTURITO_MODEL_DIR"), "gemma2", "tokenizer.json")); os.IsNotExist(err) {
+		t.Skip("optional Gemma model required")
 	}
 	dir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(dir, "vault"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	put(t, filepath.Join(dir, "vault", "decisions.md"), "# Data migration\n"+strings.Repeat("Revisión del piloto de migración. ", 220)+"FROZEN_ORDER_9173 requiere verificación manual.")
-	p := openFixture(t, dir, "test", `{"vault":"vault","model":"e5","cache":false}`)
+	p := openFixture(t, dir, "test", `{"vault":"vault","model":"gemma2","cache":false}`)
 	result, stats, err := p.Ask(t.Context(), SearchInput{"FROZEN_ORDER_9173"})
 	if err != nil || stats.Windows < 2 || len(result.Matches) != 1 || !strings.Contains(result.Matches[0].Preview, "FROZEN_ORDER_9173") {
 		t.Fatal(result, stats, err)
