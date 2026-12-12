@@ -1,0 +1,6 @@
+{
+  "refunds": {"owner":"Checkout", "depends_on":["payments"]},
+  "payments": {"owner":"Transactions", "depends_on":["ledger"]},
+  "ledger": {"owner":"Accounting", "depends_on":[]},
+  "reconciliation": {"owner":"Reporting", "depends_on":["ledger"]}
+}

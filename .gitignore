@@ -1,0 +1,12 @@
+/bin/
+/harness
+*.exe
+*.test
+*.out
+.env*
+*.pem
+*.key
+*.log
+.DS_Store
+.idea/
+.vscode/
