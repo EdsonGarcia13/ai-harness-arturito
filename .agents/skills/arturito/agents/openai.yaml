@@ -1,0 +1,4 @@
+interface:
+  display_name: "Arturito"
+  short_description: "Trace services and check fictional refunds with evidence"
+  default_prompt: "Use $arturito to review a USD 500.01 refund, explain safe retries and cite the sources."

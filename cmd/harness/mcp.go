@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"github.com/EdsonGarcia13/enterprise-ai-harness/internal/review"
+	"github.com/EdsonGarcia13/ai-harness-arturito/internal/review"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -16,7 +16,7 @@ func register[In, Out any](server *mcp.Server, name, description string, f func(
 }
 
 func serve(ctx context.Context, c *review.Catalog) error {
-	server := mcp.NewServer(&mcp.Implementation{Name: "enterprise-ai-harness", Version: "0.1.0"}, nil)
+	server := mcp.NewServer(&mcp.Implementation{Name: "ai-harness-arturito", Version: "0.1.0"}, nil)
 	register(server, "search_knowledge", "Search fictional engineering notes by keyword. Returns matching documents with source paths.", c.Search)
 	register(server, "trace_dependencies", "Trace a service's dependencies and owners in the synthetic catalog.", c.Trace)
 	register(server, "review_refund", "Classify a fictional USD refund in cents. Never approves or transfers funds.", c.Refund)

@@ -1,4 +1,4 @@
-module github.com/EdsonGarcia13/enterprise-ai-harness
+module github.com/EdsonGarcia13/ai-harness-arturito
 
 go 1.26.0
 

@@ -7,7 +7,7 @@ import (
 	"os"
 	"strconv"
 
-	"github.com/EdsonGarcia13/enterprise-ai-harness/internal/review"
+	"github.com/EdsonGarcia13/ai-harness-arturito/internal/review"
 	"github.com/spf13/cobra"
 )
 
@@ -32,7 +32,7 @@ func write(cmd *cobra.Command, v any, err error) error {
 }
 
 func command(c *review.Catalog) *cobra.Command {
-	root := &cobra.Command{Use: "harness", Short: "Explore service dependencies and review fictional refunds", SilenceUsage: true, SilenceErrors: true}
+	root := &cobra.Command{Use: "harness", Short: "Arturito | Trace services and review fictional refunds", SilenceUsage: true, SilenceErrors: true}
 	root.CompletionOptions.DisableDefaultCmd = true
 	root.AddCommand(
 		&cobra.Command{Use: "search KEYWORDS", Short: "Find source documents by keyword", Args: cobra.ExactArgs(1),
