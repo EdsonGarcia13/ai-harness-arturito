@@ -34,6 +34,45 @@ func write(cmd *cobra.Command, v any, err error) error {
 func command(c *review.Catalog) *cobra.Command {
 	root := &cobra.Command{Use: "harness", Short: "Arturito | Trace services and review fictional refunds", SilenceUsage: true, SilenceErrors: true}
 	root.CompletionOptions.DisableDefaultCmd = true
+	var vault string
+	var offset int
+	withNotes := func(fn func(review.Notes) error) error {
+		if vault == "" {
+			return fn(review.EmbeddedNotes())
+		}
+		folder, err := os.OpenRoot(vault)
+		if err != nil {
+			return fmt.Errorf("cannot open the selected vault directory: %w", err)
+		}
+		defer folder.Close()
+		return fn(review.Notes{Files: folder.FS()})
+	}
+	find := &cobra.Command{Use: "find KEYWORDS", Short: "Find short Markdown excerpts with revision references", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return withNotes(func(notes review.Notes) error {
+				out, err := notes.Find(review.SearchInput{Query: args[0]})
+				return write(cmd, out, err)
+			})
+		}}
+	read := &cobra.Command{Use: "read REF", Short: "Read one section returned by find", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return withNotes(func(notes review.Notes) error {
+				out, err := notes.Read(review.SectionInput{Ref: args[0], Offset: offset})
+				return write(cmd, out, err)
+			})
+		}}
+	read.Flags().IntVar(&offset, "offset", 0, "Character offset from next_offset")
+	server := &cobra.Command{Use: "mcp", Short: "Serve read-only MCP tools over stdin/stdout", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if vault == "" {
+				return serve(cmd.Context(), c, nil)
+			}
+			return withNotes(func(notes review.Notes) error { return serve(cmd.Context(), c, &notes) })
+		}}
+	for _, sub := range []*cobra.Command{find, read, server} {
+		sub.Flags().StringVar(&vault, "vault", "", "Read-only Markdown folder for find and read")
+		root.AddCommand(sub)
+	}
 	root.AddCommand(
 		&cobra.Command{Use: "search KEYWORDS", Short: "Find source documents by keyword", Args: cobra.ExactArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
@@ -54,8 +93,6 @@ func command(c *review.Catalog) *cobra.Command {
 				out, err := c.Refund(review.RefundInput{Cents: cents})
 				return write(cmd, out, err)
 			}},
-		&cobra.Command{Use: "mcp", Short: "Serve read-only MCP tools over stdin/stdout", Args: cobra.NoArgs,
-			RunE: func(cmd *cobra.Command, _ []string) error { return serve(cmd.Context(), c) }},
 	)
 	return root
 }

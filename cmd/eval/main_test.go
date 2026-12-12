@@ -1,10 +1,51 @@
 package main
 
 import (
+	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/EdsonGarcia13/ai-harness-arturito/internal/review"
 )
+
+// Compare the optional section preview with the same checkout-v1 searches.
+// Count the full response for non-search calls so totals remain comparable.
+func TestPreviewComparison(t *testing.T) {
+	c, err := review.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := evaluate(c, suite())
+	if err != nil || base.Failed != 0 {
+		t.Fatal("invalid baseline", err)
+	}
+	total := base.Bytes
+	for _, r := range base.Results {
+		for _, call := range r.Calls {
+			q, ok := call.Input.(review.SearchInput)
+			if !ok || call.Actual.Error != "" {
+				continue
+			}
+			found, err := review.EmbeddedNotes().Find(q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sources := []string{}
+			for _, hit := range found.Matches {
+				sources = append(sources, hit.Source)
+			}
+			if !reflect.DeepEqual(sources, call.Actual.Sources) {
+				t.Fatalf("%s: sources changed: %v", r.ID, sources)
+			}
+			b, err := json.Marshal(found)
+			if err != nil {
+				t.Fatal(err)
+			}
+			total += len(b) - call.Bytes
+		}
+	}
+	t.Logf("checkout-v1: full %d bytes, previews with references %d bytes", base.Bytes, total)
+}
 
 func TestSuite(t *testing.T) {
 	c, err := review.Load()

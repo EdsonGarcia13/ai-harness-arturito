@@ -48,6 +48,28 @@ flowchart LR
 
 Search counts distinct matching words and returns source documents. The graph walk follows declared dependencies and returns one shortest path to each reachable service. The review and its displayed policy share a [versioned contract](internal/review/data/policy.json) expressed in integer USD cents. Both interfaces reject a build whose embedded policy note disagrees with the contract.
 
+## Try a local Markdown folder
+
+Use a dedicated folder of synthetic UTF-8 Markdown files. It can also be an Obsidian vault. Start with a file called `Payments.md` containing a heading `## Retries` followed by a short note. No Obsidian plugin or cloud service is required.
+
+```powershell
+$vault = Read-Host "Path to the demo folder"
+if ([string]::IsNullOrWhiteSpace($vault)) { throw "Choose a folder" }
+$found = go run ./cmd/harness find "Retries" --vault $vault | ConvertFrom-Json
+$found.matches
+if ($found.matches.Count) {
+    go run ./cmd/harness read $found.matches[0].ref --vault $vault
+}
+```
+
+With no folder, `find` and `read` use the embedded notes. To enable the two additional MCP tools, launch the server with arguments `mcp --vault <folder>`. Only the operator chooses the root. The model can call `find_notes` with a query and `read_section` with a returned reference. The original `search_knowledge`, `trace_dependencies` and `review_refund` always use the built-in fictional catalog.
+
+Search returns up to five matches with a relative path, heading, revision reference and 140-character preview. Check `more` and `truncated` before drawing conclusions. Read a section in pages of 2,000 characters using `--offset` and the previous `next_offset`. Editing or deleting a file invalidates its old references.
+
+Each request rescans the selected folder. Use small vaults of up to 500 notes, 512 KiB per note and 8 MiB total. The scanner skips dot-prefixed names, symbolic links and directories called Attachments or Adjuntos. It splits simple Markdown headings and leaves wiki links as text. It never follows a link from a note. Notes cannot change the executable policy.
+
+Treat all visible text as potentially shared with the calling client. Local file access does not prevent a hosted assistant from receiving excerpts. Use only data approved for that client.
+
 ## Reproduce the offline evaluation
 
 Run `go run ./cmd/eval` at the repository root. The [synthetic cases](cmd/eval/cases.go) use only Go's standard library and the embedded catalog. No model, database, API credentials or network access are needed with a compatible local Go toolchain.
