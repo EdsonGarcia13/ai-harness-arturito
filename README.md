@@ -1,6 +1,7 @@
 # Arturito
 
 [![Go checks](https://github.com/EdsonGarcia13/ai-harness-arturito/actions/workflows/checks.yml/badge.svg)](https://github.com/EdsonGarcia13/ai-harness-arturito/actions/workflows/checks.yml)
+[![MIT License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 Arturito helps an AI coding agent answer engineering questions with evidence. The [Arturito skill](.agents/skills/arturito/SKILL.md) selects a tool, checks what came back and tells the agent when the records are insufficient. Try the same operations directly from a Go CLI or through an MCP server.
 
@@ -80,7 +81,9 @@ In an MCP client that supports local stdio servers, use the absolute path to tha
 
 The host supplies the language model. The harness uses keyword lookup, a hand-authored service graph and an executable rule. The tests compare CLI and MCP outputs. They do not establish the accuracy of an AI assistant's prose. No customer records, live payments, embeddings or model credentials are needed.
 
-## Development
+## Contributing
+
+To propose a change, [fork Arturito](https://github.com/EdsonGarcia13/ai-harness-arturito/fork), create a branch in your fork and run the checks below. Use synthetic data in examples and tests.
 
 ```sh
 go mod verify
@@ -88,4 +91,8 @@ go vet ./...
 go test -v ./...
 ```
 
-Use a branch for each feature. Include a reproducible example and tests in the pull request. GitHub Actions runs checks on pushes and pull requests.
+Open a pull request against `main` with a reproducible example and tests for the behavior you changed. GitHub Actions runs checks on pushes and pull requests.
+
+## License
+
+Arturito is available under the [MIT License](LICENSE). You can use, modify and distribute it, including commercially, without creating a fork. Include the copyright and permission notices in all copies or substantial portions of the software.
