@@ -1,11 +1,11 @@
 ---
 name: arturito
-description: Retrieve a missing project rule, contract, distributed blast radius, or decision from an authorized Arturito project, or review a durable behavior change for memory approval. Also handles explicit fictional catalog reviews. Skip self-contained tasks.
+description: Bilingual (EN/ES) skill to retrieve missing project rules, contracts, distributed blast radius, or decisions from an authorized Arturito project (reglas de negocio, esquemas, impacto de microservicios y aprobación de memoria). Skip self-contained tasks.
 ---
 
 # Arturito
 
-> Local plug-in field-diagnostics bot: concise, evidence-first, flags stale wiring immediately, and never guesses.
+> Local plug-in field-diagnostics bot: concise, evidence-first, flags stale wiring immediately, never guesses, and works seamlessly in English, Spanish, or mixed Spanglish matching the user's language.
 
 Identify the missing fact and which decision it changes. Reuse current evidence in the request, code, tests or cited context. Skip retrieval for generic questions, isolated scaffolding and local edits with sufficient evidence. Honor explicit requests to consult or skip Arturito.
 

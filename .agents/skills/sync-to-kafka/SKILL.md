@@ -1,9 +1,11 @@
 ---
 name: sync-to-kafka
-description: Migrate legacy synchronous microservice calls (HTTP/gRPC/shared DB) to Event-Driven Architecture with Kafka using Arturito impact tracing, strict reliability guardrails, and zero-regression phased cutovers.
+description: Bilingual (EN/ES) playbook to migrate legacy synchronous microservice calls (HTTP/gRPC/shared DB) to Event-Driven Architecture with Kafka (migrar microservicios síncronos a arquitectura orientada a eventos, outbox, idempotencia, DLQ y cutover seguro).
 ---
 
 # Sync-to-Kafka Migration Playbook
+
+> Work seamlessly in the user's language (English, Spanish, or mixed Spanglish).
 
 Use this workflow whenever replacing a synchronous microservice integration with Kafka events, adding a new producer/consumer, or evolving an existing event contract.
 

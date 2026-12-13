@@ -389,14 +389,17 @@ func (p *Project) retrieve(ctx context.Context, in SearchInput, mode retrievalMo
 		return page, Stats{}, nil
 	}
 	if mode == keywordsOnly {
-		q := terms(in.Query)
+		p.mu.RLock()
+		extraAliases := p.aliases
+		p.mu.RUnlock()
+		q := bilingualTerms(in.Query, extraAliases, true)
 		if len(q) == 0 {
 			return page, Stats{}, errors.New("provide at least one keyword")
 		}
 		var ranked [][3]int
 		scores := make([]int, len(parts))
 		for i, part := range parts {
-			scores[i] = keywordScore(q, part)
+			scores[i] = keywordScoreWithAliases(q, part, extraAliases)
 			if scores[i] > 0 {
 				ranked = append(ranked, [3]int{i, 0, len([]rune(part.body))})
 			}

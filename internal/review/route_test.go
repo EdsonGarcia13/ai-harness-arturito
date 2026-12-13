@@ -97,3 +97,35 @@ func TestAdaptiveRouting(t *testing.T) {
 		}
 	}
 }
+
+func TestBilingualKeywordSearchAndRouting(t *testing.T) {
+	dir := t.TempDir()
+	vault := filepath.Join(dir, "vault")
+	if err := os.MkdirAll(vault, 0700); err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(vault, "kafka.md"), "# Política de partición y reintentos\nParticionar siempre por account_id.\n# Kafka consumer deduplication\nDeduplicate events by event_id before writing.")
+	p := openFixture(t, dir, "bilingual", `{"vault":"vault","model":"none"}`)
+
+	// Query Spanish accented note using English terms.
+	esFromEn, stats, err := p.Ask(t.Context(), ProjectQuery{Query: "partition retry policy"})
+	if err != nil || !stats.Keywords || len(esFromEn.Matches) == 0 || esFromEn.Matches[0].Heading != "Política de partición y reintentos" {
+		t.Fatal("expected English query to match Spanish note:", esFromEn, stats, err)
+	}
+	// Query English note using Spanish terms.
+	enFromEs, stats, err := p.Ask(t.Context(), ProjectQuery{Query: "duplicados del consumidor"})
+	if err != nil || !stats.Keywords || len(enFromEs.Matches) == 0 || enFromEs.Matches[0].Heading != "Kafka consumer deduplication" {
+		t.Fatal("expected Spanish query to match English note:", enFromEs, stats, err)
+	}
+	// Bilingual & Spanglish routing triggers.
+	for _, task := range []string{
+		"Migrar llamada síncrona a cola asíncrona",
+		"Revisar idempotency del consumidor",
+		"Check política de redondeo y facturación",
+	} {
+		out, err := p.Route(RouteInput{Task: task})
+		if err != nil || out.Mode != "mcp" {
+			t.Fatal("expected bilingual project routing:", task, out, err)
+		}
+	}
+}

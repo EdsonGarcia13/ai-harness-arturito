@@ -1,9 +1,11 @@
 ---
 name: legacy-characterize
-description: Safely onboard onto an undocumented legacy module, extract hidden business invariants, lock behavior with characterization tests, and record rules in Arturito before refactoring or adding features.
+description: Bilingual (EN/ES) playbook to safely onboard onto undocumented legacy modules, extract hidden business invariants, write characterization tests, and record rules in Arturito (analizar código legacy, evitar regresiones y pruebas de caracterización).
 ---
 
 # Legacy Characterization Playbook
+
+> Work seamlessly in the user's language (English, Spanish, or mixed Spanglish).
 
 Use this workflow when entering an unfamiliar or fragile legacy service where undocumented rules could easily cause regressions.
 

@@ -22,7 +22,17 @@ type RouteResult struct {
 
 var versionTerm = regexp.MustCompile("^v[0-9]+$")
 var camelBoundary = regexp.MustCompile("([a-z0-9])([A-Z])")
-var routeAccents = strings.NewReplacer("á", "a", "é", "e", "í", "i", "ó", "o", "ú", "u", "ü", "u")
+var routeAccents = strings.NewReplacer("á", "a", "é", "e", "í", "i", "ó", "o", "ú", "u", "ü", "u", "ñ", "n")
+var bilingualStop = map[string]bool{
+	"a": true, "al": true, "ante": true, "con": true, "como": true, "de": true, "del": true,
+	"el": true, "en": true, "es": true, "esta": true, "este": true, "la": true, "las": true,
+	"lo": true, "los": true, "me": true, "mi": true, "o": true, "para": true, "por": true,
+	"que": true, "se": true, "si": true, "sin": true, "su": true, "un": true, "una": true, "y": true,
+	"an": true, "and": true, "are": true, "at": true, "can": true, "do": true, "does": true,
+	"for": true, "from": true, "how": true, "i": true, "in": true, "is": true, "it": true,
+	"my": true, "of": true, "on": true, "or": true, "our": true, "should": true, "the": true,
+	"to": true, "what": true, "when": true, "where": true, "which": true, "with": true, "would": true,
+}
 var aliases = map[string]string{
 	"pedidos": "orders", "pedido": "orders", "order": "orders", "orden": "orders", "ordenes": "orders",
 	"reembolso": "refund", "reembolsos": "refund", "refunds": "refund",
@@ -33,27 +43,64 @@ var aliases = map[string]string{
 	"dedup": "duplicate", "deduplication": "duplicate", "deduplicacion": "duplicate", "router": "routing",
 	"entrega": "delivery", "espera": "delay", "backoff": "delay", "demora": "delay",
 	"enrutamiento": "routing", "ruteo": "routing", "inventario": "stock", "inventory": "stock",
-	"pagos": "payments", "pago": "payments", "payment": "payments", "esquema": "schema",
-	"contrato": "contract", "reglas": "rule", "regla": "rule", "rules": "rule",
+	"pagos": "payments", "pago": "payments", "payment": "payments",
+	"esquema": "schema", "esquemas": "schema", "schemas": "schema",
+	"contrato": "contract", "contratos": "contract", "contracts": "contract",
+	"reglas": "rule", "regla": "rule", "rules": "rule",
+	"politica": "policy", "politicas": "policy", "policies": "policy",
 	"topico": "topic", "topicos": "topic", "topics": "topic",
 	"productor": "producer", "productores": "producer", "producers": "producer",
 	"consumidor": "consumer", "consumidores": "consumer", "consumers": "consumer",
-	"particion": "partition", "particionado": "partition", "ordenamiento": "ordering",
-	"microservicio": "service", "microservicios": "service", "servicios": "service", "services": "service",
+	"particion": "partition", "particiones": "partition", "particionado": "partition", "partitions": "partition",
+	"ordenamiento": "ordering", "ordenado": "ordering",
+	"microservicio": "service", "microservicios": "service", "servicio": "service", "servicios": "service", "services": "service",
+	"evento": "event", "eventos": "event", "events": "event",
+	"mensaje": "message", "mensajes": "message", "messages": "message",
+	"cola": "queue", "colas": "queue", "queues": "queue",
+	"idempotencia": "idempotency", "idempotente": "idempotency",
+	"excepcion": "exception", "excepciones": "exception", "exceptions": "exception",
+	"dependencia": "dependency", "dependencias": "dependency", "dependencies": "dependency",
+	"impacto": "impact", "migracion": "migration", "migraciones": "migration", "migrar": "migration",
+	"sincrono": "sync", "sincronico": "sync", "sincrona": "sync", "synchronous": "sync",
+	"asincrono": "async", "asincronico": "async", "asincrona": "async", "asynchronous": "async",
+	"transaccion": "transaction", "transacciones": "transaction", "transactions": "transaction",
+	"moneda": "currency", "divisa": "currency", "centavos": "cents",
+	"redondeo": "rounding", "impuesto": "tax", "impuestos": "tax", "factura": "billing", "facturacion": "billing",
+	"regresion": "regression", "regresiones": "regression",
+	"despliegue": "deploy", "desplegar": "deploy", "deployment": "deploy",
+	"compatibilidad": "compatibility", "caracterizacion": "characterization",
+	"autenticacion": "auth", "autorizacion": "auth", "permiso": "permission", "permisos": "permission",
+	"arquitectura": "architecture", "negocio": "business", "proyecto": "project", "repositorio": "repository",
+}
+
+func foldSpanish(s string) string {
+	return routeAccents.Replace(strings.ToLower(s))
+}
+
+func bilingualTerms(s string, extra map[string]string, dropStop bool) map[string]bool {
+	s = camelBoundary.ReplaceAllString(s, "$1 $2")
+	raw := terms(foldSpanish(s))
+	out := make(map[string]bool, len(raw)*2)
+	for word := range raw {
+		if dropStop && bilingualStop[word] {
+			continue
+		}
+		out[word] = true
+		if a := aliases[word]; a != "" {
+			out[a] = true
+		}
+		if a := extra[word]; a != "" {
+			out[a] = true
+		}
+	}
+	if len(out) == 0 && len(raw) > 0 {
+		return raw
+	}
+	return out
 }
 
 func routeWords(s string, extra map[string]string) map[string]bool {
-	s = camelBoundary.ReplaceAllString(s, "$1 $2")
-	words := terms(routeAccents.Replace(strings.ToLower(s)))
-	for word := range words {
-		if a := aliases[word]; a != "" {
-			words[a] = true
-		}
-		if a := extra[word]; a != "" {
-			words[a] = true
-		}
-	}
-	return words
+	return bilingualTerms(s, extra, false)
 }
 func hasWord(words map[string]bool, options ...string) bool {
 	for _, w := range options {
@@ -124,7 +171,7 @@ func (p *Project) Route(in RouteInput) (RouteResult, error) {
 	for _, k := range dottedKey.FindAllString(lower, -1) {
 		explicit[k] = true
 	}
-	project := ver != "" || hasWord(ws, "rule", "contract", "schema", "outbox", "kafka", "topic", "producer", "consumer", "partition", "ordering", "business", "negocio", "legacy", "migracion", "migration", "dependencies", "dependencias", "impact", "impacto", "repository", "repositorio", "event", "evento", "rfc", "service", "servicio", "adr", "policy", "politica", "arturito", "architecture", "arquitectura", "project", "proyecto", "payments", "orders", "refund", "stock", "retry", "replay", "duplicate", "idempotencia", "idempotency", "routing", "dlq")
+	project := ver != "" || hasWord(ws, "rule", "contract", "schema", "outbox", "kafka", "topic", "producer", "consumer", "partition", "ordering", "business", "legacy", "migration", "dependency", "impact", "repository", "event", "message", "queue", "rfc", "service", "adr", "policy", "arturito", "architecture", "project", "payments", "orders", "refund", "stock", "retry", "replay", "duplicate", "idempotency", "routing", "dlq", "sync", "async", "transaction", "regression", "billing", "rounding")
 	if !project && p.TopologyEnabled() {
 		for _, svc := range p.topologyServiceNames() {
 			if ws[svc] {

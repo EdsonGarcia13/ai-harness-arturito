@@ -1,9 +1,11 @@
 ---
 name: lang-migration
-description: Migrate a legacy service or module to another programming language or runtime with strict behavioral parity, contract tests, and strangler-fig rollout using Arturito rules and topology.
+description: Bilingual (EN/ES) playbook to migrate a legacy service or module to another programming language with behavioral parity, contract/golden tests, and strangler-fig rollout (migrar servicio legacy a otro lenguaje sin regresiones).
 ---
 
 # Language Migration Playbook
+
+> Work seamlessly in the user's language (English, Spanish, or mixed Spanglish).
 
 Use this workflow when rewriting or porting a legacy service/module to another language (e.g. Java/PHP/.NET/Node -> Go/TypeScript/Java/etc.) without introducing subtle regressions.
 

@@ -151,7 +151,12 @@ func (p part) hit() Hit {
 }
 
 func keywordScore(q map[string]bool, p part) int {
-	title, words := terms(p.heading), terms(p.body)
+	return keywordScoreWithAliases(q, p, nil)
+}
+
+func keywordScoreWithAliases(q map[string]bool, p part, extra map[string]string) int {
+	title := bilingualTerms(p.heading, extra, false)
+	words := bilingualTerms(p.body, extra, false)
 	score := 0
 	for w := range q {
 		if title[w] {
@@ -165,7 +170,7 @@ func keywordScore(q map[string]bool, p part) int {
 }
 
 func (n Notes) Find(in SearchInput) (Hits, error) {
-	q := terms(in.Query)
+	q := bilingualTerms(in.Query, nil, true)
 	if len(q) == 0 {
 		return Hits{}, errors.New("provide at least one keyword")
 	}
