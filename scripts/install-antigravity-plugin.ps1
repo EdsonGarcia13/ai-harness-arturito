@@ -33,13 +33,59 @@ if ($Full) {
 
 New-Item -ItemType Directory -Force -Path $binDir, $assetsDir, $skillsDir | Out-Null
 
-Write-Host "[Arturito] Building harness.exe into $binDir ..." -ForegroundColor Cyan
+$targetExe = Join-Path $binDir "harness.exe"
+$tempBuild = Join-Path ([System.IO.Path]::GetTempPath()) ("arturito-harness-build-" + $PID + ".exe")
+$stagedExe = Join-Path $binDir ("harness.exe.new." + $PID)
+$backupExe = Join-Path $binDir ("harness.exe.old." + $PID)
+
+Write-Host "[Arturito] Building harness.exe in temp staging..." -ForegroundColor Cyan
 Push-Location $repoRoot
 try {
-    & $GoExe build -o (Join-Path $binDir "harness.exe") ./cmd/harness
+    & $GoExe build -o $tempBuild ./cmd/harness
     if ($LASTEXITCODE -ne 0) { throw "go build failed" }
 } finally {
     Pop-Location
+}
+
+# Clean up any unlocked backup binaries from previous hot-updates.
+Get-ChildItem -Path $binDir -Filter "harness.exe.*" -ErrorAction SilentlyContinue | ForEach-Object {
+    Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+}
+if (Test-Path (Join-Path $binDir "harness.exe~")) {
+    Remove-Item -LiteralPath (Join-Path $binDir "harness.exe~") -Force -ErrorAction SilentlyContinue
+}
+
+# Stage onto the same volume as $targetExe and swap in milliseconds so a running
+# Antigravity MCP server never sees a missing or half-written harness.exe.
+Write-Host "[Arturito] Installing harness.exe into $binDir ..." -ForegroundColor Cyan
+try {
+    Move-Item -LiteralPath $tempBuild -Destination $stagedExe -Force
+    $movedBackup = $false
+    if (Test-Path -LiteralPath $targetExe) {
+        try {
+            Move-Item -LiteralPath $stagedExe -Destination $targetExe -Force -ErrorAction Stop
+        } catch {
+            # On Windows, a running .exe cannot be overwritten directly, but NTFS allows renaming it.
+            Move-Item -LiteralPath $targetExe -Destination $backupExe -Force -ErrorAction Stop
+            $movedBackup = $true
+            try {
+                Move-Item -LiteralPath $stagedExe -Destination $targetExe -Force -ErrorAction Stop
+            } catch {
+                if ($movedBackup -and (Test-Path -LiteralPath $backupExe) -and -not (Test-Path -LiteralPath $targetExe)) {
+                    Move-Item -LiteralPath $backupExe -Destination $targetExe -Force -ErrorAction SilentlyContinue
+                }
+                throw
+            }
+        }
+    } else {
+        Move-Item -LiteralPath $stagedExe -Destination $targetExe -Force -ErrorAction Stop
+    }
+    if ($movedBackup) {
+        Remove-Item -LiteralPath $backupExe -Force -ErrorAction SilentlyContinue
+    }
+} finally {
+    if (Test-Path -LiteralPath $tempBuild) { Remove-Item -LiteralPath $tempBuild -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $stagedExe) { Remove-Item -LiteralPath $stagedExe -Force -ErrorAction SilentlyContinue }
 }
 
 Copy-Item (Join-Path $repoRoot "plugins\antigravity\arturito\plugin.json") (Join-Path $PluginRoot "plugin.json") -Force
@@ -76,8 +122,11 @@ $mcpConfig = [ordered]@{
         arturito = $serverEntry
     }
 }
-$mcpJson = $mcpConfig | ConvertTo-Json -Depth 6
-[System.IO.File]::WriteAllText((Join-Path $PluginRoot "mcp_config.json"), $mcpJson + "`n", (New-Object System.Text.UTF8Encoding($false)))
+$mcpJson = ($mcpConfig | ConvertTo-Json -Depth 6) + "`n"
+$mcpConfigPath = Join-Path $PluginRoot "mcp_config.json"
+$mcpTmpPath = Join-Path $PluginRoot ("mcp_config.json.tmp." + $PID)
+[System.IO.File]::WriteAllText($mcpTmpPath, $mcpJson, (New-Object System.Text.UTF8Encoding($false)))
+Move-Item -LiteralPath $mcpTmpPath -Destination $mcpConfigPath -Force
 
 Write-Host ""
 Write-Host "Bzz-click! Installed Arturito Antigravity Plugin at: $PluginRoot" -ForegroundColor Green

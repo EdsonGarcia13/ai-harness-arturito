@@ -34,7 +34,12 @@ fi
 mkdir -p "$PLUGIN_ROOT/bin" "$PLUGIN_ROOT/assets" "$PLUGIN_ROOT/skills"
 
 echo "[Arturito] Building harness into $PLUGIN_ROOT/bin ..."
-(cd "$REPO_ROOT" && go build -o "$PLUGIN_ROOT/bin/harness" ./cmd/harness)
+STAGED_BIN="$PLUGIN_ROOT/bin/.harness.new.$$"
+MCP_TMP="$PLUGIN_ROOT/.mcp_config.json.tmp.$$"
+trap 'rm -f "$STAGED_BIN" "$MCP_TMP"' EXIT
+(cd "$REPO_ROOT" && go build -o "$STAGED_BIN" ./cmd/harness)
+chmod +x "$STAGED_BIN"
+mv -f "$STAGED_BIN" "$PLUGIN_ROOT/bin/harness"
 
 cp "$REPO_ROOT/plugins/antigravity/arturito/plugin.json" "$PLUGIN_ROOT/plugin.json"
 cp "$REPO_ROOT/plugins/antigravity/arturito/README.md" "$PLUGIN_ROOT/README.md"
@@ -57,7 +62,7 @@ fi
 
 if [[ "${#ENV_ENTRIES[@]}" -gt 0 ]]; then
   ENV_JSON="$(IFS=', '; echo "${ENV_ENTRIES[*]}")"
-  cat > "$PLUGIN_ROOT/mcp_config.json" <<EOF
+  cat > "$MCP_TMP" <<EOF
 {
   "mcpServers": {
     "arturito": {
@@ -69,7 +74,7 @@ if [[ "${#ENV_ENTRIES[@]}" -gt 0 ]]; then
 }
 EOF
 else
-  cat > "$PLUGIN_ROOT/mcp_config.json" <<EOF
+  cat > "$MCP_TMP" <<EOF
 {
   "mcpServers": {
     "arturito": {
@@ -80,6 +85,7 @@ else
 }
 EOF
 fi
+mv -f "$MCP_TMP" "$PLUGIN_ROOT/mcp_config.json"
 
 echo ""
 echo "Bzz-click! Installed Arturito Antigravity Plugin at: $PLUGIN_ROOT"
