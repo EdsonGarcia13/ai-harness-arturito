@@ -35,13 +35,21 @@ var aliases = map[string]string{
 	"enrutamiento": "routing", "ruteo": "routing", "inventario": "stock", "inventory": "stock",
 	"pagos": "payments", "pago": "payments", "payment": "payments", "esquema": "schema",
 	"contrato": "contract", "reglas": "rule", "regla": "rule", "rules": "rule",
+	"topico": "topic", "topicos": "topic", "topics": "topic",
+	"productor": "producer", "productores": "producer", "producers": "producer",
+	"consumidor": "consumer", "consumidores": "consumer", "consumers": "consumer",
+	"particion": "partition", "particionado": "partition", "ordenamiento": "ordering",
+	"microservicio": "service", "microservicios": "service", "servicios": "service", "services": "service",
 }
 
-func routeWords(s string) map[string]bool {
+func routeWords(s string, extra map[string]string) map[string]bool {
 	s = camelBoundary.ReplaceAllString(s, "$1 $2")
 	words := terms(routeAccents.Replace(strings.ToLower(s)))
 	for word := range words {
 		if a := aliases[word]; a != "" {
+			words[a] = true
+		}
+		if a := extra[word]; a != "" {
 			words[a] = true
 		}
 	}
@@ -87,8 +95,12 @@ func (p *Project) Route(in RouteInput) (RouteResult, error) {
 			return RouteResult{Mode: "skip", Reason: "explicit_skip"}, nil
 		}
 	}
+	p.mu.RLock()
+	extraAliases := p.aliases
+	p.mu.RUnlock()
+
 	normalized := normalizeVersion.ReplaceAllString(text, "v$1")
-	ws := routeWords(normalized)
+	ws := routeWords(normalized, extraAliases)
 	if surfaceTask.MatchString(lower) && !hasWord(ws, "behavior", "logic", "comportamiento", "logica", "policy", "rule", "implement", "implementa", "migration", "migracion") {
 		return RouteResult{Mode: "skip", Reason: "editorial"}, nil
 	}
@@ -96,19 +108,36 @@ func (p *Project) Route(in RouteInput) (RouteResult, error) {
 		return RouteResult{Mode: "skip", Reason: "general_question"}, nil
 	}
 	if compoundVersion.MatchString(normalized) {
+		if err := p.CheckSources(); err != nil {
+			return RouteResult{}, err
+		}
 		return RouteResult{Mode: "mcp", Reason: "check_exact_version"}, nil
 	}
 	ver := versionOf(ws)
 	if ver == "multiple" {
+		if err := p.CheckSources(); err != nil {
+			return RouteResult{}, err
+		}
 		return RouteResult{Mode: "mcp", Reason: "multiple_versions"}, nil
 	}
 	explicit := map[string]bool{}
 	for _, k := range dottedKey.FindAllString(lower, -1) {
 		explicit[k] = true
 	}
-	project := ver != "" || hasWord(ws, "rule", "contract", "schema", "outbox", "kafka", "business", "negocio", "legacy", "migracion", "migration", "dependencies", "dependencias", "repository", "repositorio", "event", "evento", "rfc", "consumer", "consumidor", "service", "servicio", "adr", "policy", "politica", "arturito", "architecture", "arquitectura", "project", "proyecto", "payments", "orders", "refund", "stock", "retry", "replay", "duplicate", "idempotencia", "idempotency", "routing", "dlq")
+	project := ver != "" || hasWord(ws, "rule", "contract", "schema", "outbox", "kafka", "topic", "producer", "consumer", "partition", "ordering", "business", "negocio", "legacy", "migracion", "migration", "dependencies", "dependencias", "impact", "impacto", "repository", "repositorio", "event", "evento", "rfc", "service", "servicio", "adr", "policy", "politica", "arturito", "architecture", "arquitectura", "project", "proyecto", "payments", "orders", "refund", "stock", "retry", "replay", "duplicate", "idempotencia", "idempotency", "routing", "dlq")
+	if !project && p.TopologyEnabled() {
+		for _, svc := range p.topologyServiceNames() {
+			if ws[svc] {
+				project = true
+				break
+			}
+		}
+	}
 	fallback := RouteResult{Mode: "skip", Reason: "self_contained"}
 	if project {
+		if err := p.CheckSources(); err != nil {
+			return RouteResult{}, err
+		}
 		fallback = RouteResult{Mode: "mcp", Reason: "discovery"}
 	}
 	if !p.MemoryEnabled() {
@@ -163,9 +192,17 @@ func (p *Project) Route(in RouteInput) (RouteResult, error) {
 		keys = append(keys, key)
 	}
 	if len(keys) == 0 {
+		if fallback.Mode == "mcp" {
+			if err := p.CheckSources(); err != nil {
+				return RouteResult{}, err
+			}
+		}
 		return fallback, nil
 	}
 	if len(versions) > 1 || len(keys) > 4 {
+		if err := p.CheckSources(); err != nil {
+			return RouteResult{}, err
+		}
 		return RouteResult{Mode: "mcp", Reason: "ambiguous_scope"}, nil
 	}
 	sort.Strings(keys)
@@ -174,11 +211,23 @@ func (p *Project) Route(in RouteInput) (RouteResult, error) {
 		return RouteResult{}, err
 	}
 	result := RouteResult{Mode: "preload", Reason: "reviewed_keys", Facts: page.Facts}
+	hasIncomplete := false
+	hasObserved := false
 	for _, row := range page.Facts {
-		if row.State != "reviewed" {
-			result.Mode = "verify"
-			result.Reason = "incomplete_evidence"
+		switch row.State {
+		case "reviewed":
+		case "observed":
+			hasObserved = true
+		default:
+			hasIncomplete = true
 		}
+	}
+	if hasIncomplete {
+		result.Mode = "verify"
+		result.Reason = "incomplete_evidence"
+	} else if hasObserved {
+		result.Mode = "verify"
+		result.Reason = "observed_rule_needs_test"
 	}
 	if raw, err := json.Marshal(result); err != nil || len(raw) > 3200 {
 		return RouteResult{Mode: "mcp", Reason: "context_budget", More: true}, nil

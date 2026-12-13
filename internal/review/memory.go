@@ -31,6 +31,8 @@ type ReviewedFact struct {
 	Source    string `json:"source,omitempty"`
 	Test      string `json:"test,omitempty"`
 	Reviewed  string `json:"reviewed,omitempty"`
+	NeedsTest bool   `json:"needs_test,omitempty"`
+	Refs      string `json:"refs,omitempty"`
 }
 
 type RecallResult struct {
@@ -40,13 +42,17 @@ type RecallResult struct {
 }
 
 type memoryRecord struct {
-	Scope     string      `json:"scope"`
-	Key       string      `json:"key"`
-	Fact      string      `json:"fact"`
-	Exception string      `json:"exception"`
-	Source    SourceCheck `json:"source"`
-	Test      SourceCheck `json:"test"`
-	Reviewed  string      `json:"reviewed"`
+	Scope        string      `json:"scope"`
+	Key          string      `json:"key"`
+	Fact         string      `json:"fact"`
+	Exception    string      `json:"exception"`
+	Source       SourceCheck `json:"source"`
+	Test         SourceCheck `json:"test"`
+	Reviewed     string      `json:"reviewed"`
+	Status       string      `json:"status,omitempty"`      // "" / "reviewed" (requires source+test) or "observed" (source verified, test pending)
+	SourceRepo   string      `json:"source_repo,omitempty"` // optional repo name from profile.repos for portable repo-relative Source.File
+	TestRepo     string      `json:"test_repo,omitempty"`   // optional repo name from profile.repos for portable repo-relative Test.File
+	ExternalRefs []string    `json:"external_refs,omitempty"`
 }
 
 func (p *Project) MemoryEnabled() bool { return p.memoryID != "" }
@@ -127,6 +133,47 @@ func validKey(k string) bool {
 	return len(k) <= 80 && factKeyPattern.MatchString(k) && !deviceName.MatchString(k)
 }
 
+func (p *Project) resolveRecordFile(repoName, file string) (string, bool) {
+	if strings.TrimSpace(file) == "" {
+		return "", false
+	}
+	if strings.TrimSpace(repoName) == "" {
+		if !filepath.IsAbs(file) {
+			return "", false
+		}
+		return file, true
+	}
+	if filepath.IsAbs(file) || !filepath.IsLocal(filepath.Clean(file)) {
+		return "", false
+	}
+	p.mu.RLock()
+	r, ok := p.repos[strings.ToLower(strings.TrimSpace(repoName))]
+	p.mu.RUnlock()
+	if !ok {
+		return "", false
+	}
+	return filepath.Join(r.Path, file), true
+}
+
+func validTextField(v string, required bool) bool {
+	if strings.TrimSpace(v) == "" {
+		return !required
+	}
+	return len(v) <= 512 && !strings.ContainsAny(v, "\r\n\x00")
+}
+
+func validExternalRefs(refs []string) bool {
+	if len(refs) > 12 {
+		return false
+	}
+	for _, ref := range refs {
+		if strings.TrimSpace(ref) == "" || len(ref) > 80 || strings.ContainsAny(ref, "\r\n\x00") {
+			return false
+		}
+	}
+	return true
+}
+
 func (p *Project) checkedFact(root *os.Root, key string, namesOnly bool) ReviewedFact {
 	result := ReviewedFact{Key: key, State: "unverified"}
 	file := key + ".json"
@@ -155,17 +202,63 @@ func (p *Project) checkedFact(root *os.Root, key string, namesOnly bool) Reviewe
 		result.State = "key_only"
 		return result
 	}
-	for _, v := range []string{r.Fact, r.Exception, r.Source.Name, r.Test.Name} {
-		if strings.TrimSpace(v) == "" || len(v) > 512 || strings.ContainsAny(v, "\r\n\x00") {
-			return result
-		}
-	}
-	if !filepath.IsLocal(r.Source.Name) || !filepath.IsLocal(r.Test.Name) || !filepath.IsAbs(r.Source.File) || !filepath.IsAbs(r.Test.File) || strings.EqualFold(r.Source.File, r.Test.File) {
+	status := strings.ToLower(strings.TrimSpace(r.Status))
+	if status != "" && status != "reviewed" && status != "observed" {
 		return result
 	}
-	if !r.Source.matches() || !r.Test.matches() {
+	if !validTextField(r.Fact, true) || !validTextField(r.Source.Name, true) || !validExternalRefs(r.ExternalRefs) {
+		return result
+	}
+	if !filepath.IsLocal(r.Source.Name) {
+		return result
+	}
+	srcFile, ok := p.resolveRecordFile(r.SourceRepo, r.Source.File)
+	if !ok {
+		return result
+	}
+	srcCheck := SourceCheck{Name: r.Source.Name, File: srcFile, SHA256: r.Source.SHA256}
+
+	// Observed legacy rule: source code is verified by SHA-256, characterization test pending.
+	if status == "observed" && r.Test == (SourceCheck{}) {
+		if !validTextField(r.Exception, false) {
+			return result
+		}
+		if !srcCheck.matches() {
+			result.State = "stale"
+			return result
+		}
+		return ReviewedFact{
+			Key:       key,
+			State:     "observed",
+			Fact:      r.Fact,
+			Exception: r.Exception,
+			Source:    r.Source.Name,
+			Reviewed:  r.Reviewed,
+			NeedsTest: true,
+			Refs:      strings.Join(r.ExternalRefs, ", "),
+		}
+	}
+
+	if !validTextField(r.Exception, true) || !validTextField(r.Test.Name, true) || !filepath.IsLocal(r.Test.Name) {
+		return result
+	}
+	testFile, ok := p.resolveRecordFile(r.TestRepo, r.Test.File)
+	if !ok || strings.EqualFold(srcFile, testFile) {
+		return result
+	}
+	testCheck := SourceCheck{Name: r.Test.Name, File: testFile, SHA256: r.Test.SHA256}
+	if !srcCheck.matches() || !testCheck.matches() {
 		result.State = "stale"
 		return result
 	}
-	return ReviewedFact{key, "reviewed", r.Fact, r.Exception, r.Source.Name, r.Test.Name, r.Reviewed}
+	return ReviewedFact{
+		Key:       key,
+		State:     "reviewed",
+		Fact:      r.Fact,
+		Exception: r.Exception,
+		Source:    r.Source.Name,
+		Test:      r.Test.Name,
+		Reviewed:  r.Reviewed,
+		Refs:      strings.Join(r.ExternalRefs, ", "),
+	}
 }

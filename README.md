@@ -1,218 +1,268 @@
+<div align="center">
+
+<img src="docs/assets/arturito-hero.jpg" alt="Arturito — Local Plug-In Engineering Bot for Legacy & Distributed Systems" width="100%" />
+
 # Arturito
 
+**Your local plug-in engineering bot for legacy codebases & distributed microservices.**  
+*SHA-256-verified rules, Kafka blast-radius tracing, glob schema watches, and drift-proof memory for AI coding agents.*
+
 [![Go checks](https://github.com/EdsonGarcia13/ai-harness-arturito/actions/workflows/checks.yml/badge.svg)](https://github.com/EdsonGarcia13/ai-harness-arturito/actions/workflows/checks.yml)
-[![MIT License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)](go.mod)
+[![MCP Ready](https://img.shields.io/badge/MCP-stdio%20read--only-F59E0B)](cmd/harness/mcp.go)
+[![Local-First](https://img.shields.io/badge/mode-local--first%20%7C%20zero--cloud-14B8A6)](docs/distributed-workflow.md)
+[![MIT License](https://img.shields.io/badge/license-MIT-22C55E.svg)](LICENSE)
 
-Arturito helps an AI coding agent answer engineering questions with evidence. The [Arturito skill](.agents/skills/arturito/SKILL.md) selects a tool, checks what came back and tells the agent when the records are insufficient. Try the same operations directly from a Go CLI or through an MCP server.
+[Why Arturito](#-why-arturito) · [How It Works](#-how-it-works) · [Drift Protection](#-how-arturito-prevents-stale-context) · [5-Min Quickstart](#-5-minute-quickstart) · [CLI & MCP](#-cli--mcp-reference) · [Playbooks](#-reusable-migration-playbooks) · [Offline Demo](#-try-the-offline-one-cent-demo)
 
-**What changes when a refund goes from $500.00 to $500.01?** An engineer can ask from a terminal or through an AI assistant. Both interfaces run the same Go code, cite the policy, and show which services are involved.
+</div>
 
-This portfolio lab uses a fictional checkout system and synthetic records. The demo runs locally without API keys or a database. Project tools read your notes and can optionally write a local vector cache.
+---
 
-**[Use Arturito on a project](docs/usage.md)** for a runnable local example, guidance on when to retrieve evidence and the controls needed before sharing a service.
+<table>
+<tr>
+<td width="110" align="center" valign="middle">
+<img src="docs/assets/arturito-mascot.jpg" alt="Arturito Plug-In Bot" width="88" />
+</td>
+<td valign="middle">
+<strong>Bzz-click! Meet Arturito.</strong><br/>
+Arturito is a compact, local-first plug-in harness built in Go. Plug it into <strong>Antigravity</strong>, <strong>Codex</strong>, or any MCP/CLI coding agent so it stops guessing legacy business rules, stops re-reading 5 microservice repos every session, and stops breaking Kafka consumers with stale context.
+</td>
+</tr>
+</table>
 
-## Try the one-cent test
+---
 
-With Go 1.26 or later, run these commands at the repository root.
+## ⚡ Why Arturito?
+
+Built-in AI agent memory stores prose that silently rots as code changes. Arturito verifies every rule and contract against **real files on disk** before handing it to your AI agent.
+
+| Pain Point on Legacy & Distributed Projects | Without Arturito | With Arturito |
+| --- | --- | --- |
+| **Stale AI memory** | Agent confidently applies a 3-week-old rule and ships a regression. | Every rule pins `source` + `test` **SHA-256 digests** — changed code flips to `stale` automatically. |
+| **Multi-repo Kafka migrations** | Agent burns 20+ grep/read calls and still misses consumers in other repos. | **1 call** to `trace_impact` maps upstream sync callers, Kafka producers/consumers, DLQ/idempotency gaps & linked rules. |
+| **New schemas added by other teams** | Single-file notes never notice `OrderCancelled.v2.avsc` appeared. | **Glob `watches`** hash entire schema/consumer folders (`added`, `modified`, `removed`) + `sync --fetch` checks remote git drift. |
+| **Silent version mix-ups** | Vector search blurs `OrderConfirmed.v1` into `v2`. | `exact: true` & version-aware routing refuse silent version substitution. |
+| **Repeating the same prompts** | Copy-pasting migration checklists across repos and tickets. | Portable [Skills](.agents/skills/) (`sync-to-kafka`, `legacy-characterize`, `lang-migration`) travel across agents. |
+| **Wasted tokens on trivial edits** | Always-on context dumps bloat every turn. | `route_context` / prompt hook returns `skip` on editorial/generic tasks and preloads compact verified JSON only when needed. |
+
+---
+
+## 🧠 How It Works
+
+**One Go implementation, two interfaces** — the CLI and read-only MCP server run the exact same operations over isolated, per-project local workspaces.
+
+```mermaid
+flowchart LR
+    subgraph Agents["AI Coding Agents"]
+        A1["Antigravity / Codex / Claude"]
+        A2["Reusable Playbooks\n(.agents/skills/*)"]
+        A3["Prompt Hook\n(arturito_prompt)"]
+        A1 --> A2
+        A1 --> A3
+    end
+
+    subgraph Core["Arturito Local Go Binary"]
+        B1["Read-Only MCP\n(stdio)"]
+        B2["CLI + Operator Tools\n(init · sync · rule · doctor)"]
+        B3["Go Review Engine\n(route · recall · impact · ask)"]
+        B1 --> B3
+        B2 --> B3
+    end
+
+    subgraph Brain["Isolated Project Workspace (Outside Git)"]
+        C1["topology.json\nSync + Kafka Graph"]
+        C2["approved/*.json\nSHA-256 Rules\n(reviewed / observed)"]
+        C3["checks & watches\nFile + Glob Digests"]
+        C4["Markdown Vault\nExact · Keyword · Optional Gemma2"]
+    end
+
+    A2 -->|"CLI or MCP"| B1
+    A2 -->|"Zero-schema CLI"| B2
+    A3 -->|"Preload / Skip / Drift Alert"| B1
+    B3 --> C1
+    B3 --> C2
+    B3 --> C3
+    B3 --> C4
+
+    classDef agent fill:#1e293b,stroke:#38bdf8,color:#f8fafc,stroke-width:1.5px;
+    classDef core fill:#134e4a,stroke:#2dd4bf,color:#f0fdfa,stroke-width:1.5px;
+    classDef data fill:#1c1917,stroke:#f59e0b,color:#fef3c7,stroke-width:1.5px;
+    class A1,A2,A3 agent;
+    class B1,B2,B3 core;
+    class C1,C2,C3,C4 data;
+```
+
+---
+
+## 🛡️ How Arturito Prevents Stale Context
+
+When another microservice team modifies a contract or adds a brand-new Kafka schema, Arturito **halts stale lookups automatically** and tells you exactly what changed:
+
+```mermaid
+flowchart LR
+    D1["1. Other Service Changes\nNew schema OrderCancelled.v1.avsc\nor edited business logic"]
+    D2["2. Automatic Detection\nGlob watch / SHA-256 check /\nharness sync --fetch"]
+    D3["3. Hard Guardrail\nMCP & hook stop stale preload\nand name the exact changed files"]
+    D4["4. Human Review\nInspect diff & run tests\n(never auto-refreshed)"]
+    D5["5. Operator Accept\nharness rule refresh --all\nharness sync --accept\n(MCP hot-reloads)"]
+
+    D1 --> D2 --> D3 --> D4 --> D5
+
+    classDef warn fill:#451a03,stroke:#f59e0b,color:#fef3c7,stroke-width:1.5px;
+    classDef stop fill:#450a0a,stroke:#f87171,color:#fee2e2,stroke-width:1.5px;
+    classDef ok fill:#064e3b,stroke:#34d399,color:#ecfdf5,stroke-width:1.5px;
+    class D1,D2 warn;
+    class D3 stop;
+    class D4,D5 ok;
+```
+
+> [!IMPORTANT]
+> **MCP is strictly read-only.** AI agents can query rules, trace Kafka blast radius, and propose rule drafts — only the human operator can write or refresh hashes via local CLI commands (`init`, `rule add`, `rule refresh`, `sync --accept`).
+
+---
+
+## 🚀 5-Minute Quickstart
+
+Requires **Go 1.26+** (zero Python, database, or API keys needed in default pure-Go mode).
+
+### 1. Build Arturito once
+```powershell
+# Windows
+go build -o bin/harness.exe ./cmd/harness
+.\bin\harness.exe about
+```
+```sh
+# macOS / Linux
+go build -o bin/harness ./cmd/harness
+./bin/harness about
+```
+
+### 2. Scaffold an isolated project workspace (outside Git)
+```sh
+./bin/harness init ../my-project-harness --name my-project
+```
+This creates `my-project.profile.json` (`"model": "none"`), `topology.json`, `vault/`, and `memory/<scope>/approved/`.
+
+### 3. Register your microservice repos & schema watches
+Add `repos`, `watches`, and custom domain `aliases` to `my-project.profile.json`, then capture the baseline:
+```sh
+./bin/harness sync --profile ../my-project-harness/my-project.profile.json --accept
+```
+
+### 4. Capture legacy rules & trace Kafka blast radius
+```sh
+# Record a legacy rule before a test exists (status = "observed", flags needs_test=true)
+./bin/harness rule add --profile ../my-project-harness/my-project.profile.json \
+  --key orders.v1.outbox \
+  --fact "Publish OrderPlaced.v1 only through the transactional outbox table" \
+  --source src/orders/outbox.go \
+  --repo orders \
+  --refs ADR-12,TICKET-101
+
+# Trace upstream sync callers, Kafka consumers, DLQ/idempotency gaps, and linked rules in 1 call
+./bin/harness impact --profile ../my-project-harness/my-project.profile.json OrderPlaced.v1
+
+# Run a full pre-flight health check before starting an AI coding session
+./bin/harness doctor --profile ../my-project-harness/my-project.profile.json
+```
+
+### 5. Connect to your AI coding agent over MCP (or invoke via CLI + Skills)
+Configure your MCP client to launch the binary over stdio:
+- **Command:** absolute path to `bin/harness` (or `bin/harness.exe`)
+- **Args:** `mcp --profile /absolute/path/to/my-project.profile.json`
+
+📖 **Full step-by-step guide:** [docs/distributed-workflow.md](docs/distributed-workflow.md) · [docs/usage.md](docs/usage.md)
+
+---
+
+## 🧰 CLI & MCP Reference
+
+### Project Mode (Read-Only for AI Agents)
+
+| Purpose | CLI Command (`--profile <file>`) | MCP Tool |
+| --- | --- | --- |
+| **Smart task routing & preload** | `echo "task" \| harness route` | `route_context` / `arturito_prompt` |
+| **Distributed sync + Kafka blast radius** | `harness impact <service\|topic\|event>` | `trace_impact` *(when `topology` set)* |
+| **Verify approved rules by key / prefix** | `harness recall 'orders.*' [--after KEY]` | `recall_reviewed` |
+| **Exact heading or fast keyword lookup** | `harness ask "OrderPlaced.v1" --exact \| --keywords` | `ask_project` |
+| **Expand truncated note section** | `harness read REF --offset 0` | `read_section` |
+
+### Operator-Only Local CLI (Never Exposed Over MCP)
+
+| Command | What It Does |
+| --- | --- |
+| `harness init <dir> --name <id>` | Scaffolds a fresh isolated project profile, vault, topology, and memory scope |
+| `harness rule add --profile <file> ...` | Computes SHA-256 hashes and saves `observed` (no test yet) or `reviewed` (source + test) rules |
+| `harness rule refresh [KEY \| --all]` | Refreshes SHA-256 digests and timestamps after operator diff review |
+| `harness sync --profile <file> [--fetch] [--accept]` | Checks multi-repo git freshness, `checks`, and glob `watches` (`added`/`modified`/`removed`) |
+| `harness doctor --profile <file> [--strict]` | Audits stale/observed rules, drifted watches, duplicate vault headings, topology risks, and stale repos |
+
+---
+
+## 📚 Reusable Migration Playbooks
+
+Drop `.agents/skills/` into Antigravity, Codex, or compatible agents so you never rewrite your engineering guardrails across projects and teams:
+
+| Skill | Use When... |
+| --- | --- |
+| **[`arturito`](.agents/skills/arturito/SKILL.md)** | Retrieving project rules, tracing `trace_impact`, enforcing drift checks, and proposing rule approvals |
+| **[`sync-to-kafka`](.agents/skills/sync-to-kafka/SKILL.md)** | Migrating sync HTTP/gRPC/DB calls to Kafka (Outbox, schema evolution, partition keys, idempotency, DLQ, phased cutover) |
+| **[`legacy-characterize`](.agents/skills/legacy-characterize/SKILL.md)** | Onboarding onto fragile legacy code, pinning hidden invariants with characterization tests before refactoring |
+| **[`lang-migration`](.agents/skills/lang-migration/SKILL.md)** | Porting services across languages with numeric/wire/error parity, golden fixtures, and strangler-fig rollout |
+
+---
+
+## 🧪 Try the Offline One-Cent Demo
+
+<details>
+<summary><strong>Click to expand the built-in synthetic checkout demo & offline evaluation suite</strong></summary>
+
+Arturito includes a self-contained fictional checkout catalog (`internal/review/data/`) to demonstrate deterministic policy enforcement, dependency tracing, and CLI/MCP parity with zero setup:
 
 ```sh
 go run ./cmd/harness search "idempotency"
 go run ./cmd/harness trace refunds
-go run ./cmd/harness review 50000
-go run ./cmd/harness review 50001
+go run ./cmd/harness review 50000   # -> standard_review
+go run ./cmd/harness review 50001   # -> second_reviewer_required (cites R-01)
+go run ./cmd/eval                   # 13 synthetic scenarios, 14 scripted calls
 ```
 
-1. Open the [retry note](internal/review/data/retries.md). The same key must accompany a retry. The ledger should contain one entry.
-2. Follow the [service catalog](internal/review/data/services.json) from refunds through payments to ledger. The response includes each owner and the path to their service.
-3. Compare the two review results. The first returns `standard_review`. One cent more returns `second_reviewer_required`. Both cite [R-01](internal/review/data/policy.md). Neither authorizes a refund.
-4. Run `go test -v ./...`. The integration test starts an MCP client and server, discovers the three tools and checks their structured responses against the CLI.
+- **Contract/doc drift protection:** `policy.md` is generated from `policy.json` (`go generate ./internal/review`). If prose and executable rule disagree, the binary refuses to start.
+- **Standalone Markdown vault mode:** Run `harness find "Retries" --vault <folder>` and `harness read <ref> --vault <folder>` (or `harness mcp --vault <folder>`).
+- **MCP demo mode:** Launch `harness mcp` with no `--profile` to expose `search_knowledge`, `trace_dependencies`, and `review_refund`.
 
-## One implementation, two interfaces
+</details>
 
-```mermaid
-flowchart LR
-    A[Developer] --> B[CLI]
-    C[AI client] --> S[Arturito skill]
-    S --> D[MCP over stdio]
-    S --> B
-    B --> E[Go review package]
-    D --> E
-    E --> F[Markdown notes]
-    E --> G[Service graph]
-    E --> H[Deterministic rule]
-```
+<details>
+<summary><strong>Optional: Local Semantic Search with EmbeddingGemma 2 (Python + ONNX)</strong></summary>
 
-| CLI | MCP tool | Example arguments |
-| --- | --- | --- |
-| `search "idempotency"` | `search_knowledge` | `{"query":"idempotency"}` |
-| `trace refunds` | `trace_dependencies` | `{"service":"refunds"}` |
-| `review 50001` | `review_refund` | `{"cents":50001}` |
+Pure-Go keyword + exact lookups (`"model": "none"`) require zero Python. If you want local conceptual/bilingual search over larger Markdown vaults:
 
-Search counts distinct matching words and returns source documents. The graph walk follows declared dependencies and returns one shortest path to each reachable service. The review and its displayed policy share a [versioned contract](internal/review/data/policy.json) expressed in integer USD cents. Both interfaces reject a build whose embedded policy note disagrees with the contract.
+1. Set `ARTURITO_PYTHON` to an absolute Python 3.11+ executable with SQLite (tested on Python 3.12 with NumPy 2.3.5, ONNX Runtime 1.23.2, tokenizers 0.22.1).
+2. Set `ARTURITO_MODEL_DIR` to a trusted absolute directory containing `gemma2/tokenizer.json`, `gemma2/model_quantized.onnx`, and `gemma2/model_quantized.onnx_data` from the [pinned ONNX export](https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/tree/daa72c51243991dfcaf9f9137d2c573d8f7790c0). Asset SHA-256 hashes are verified before inference.
+3. Set `"model": "gemma2"` and `"cache": true` in your profile, then optionally warm vectors with `harness index --profile <file>`.
 
-## Try a local Markdown folder
+</details>
 
-Use a dedicated folder of synthetic UTF-8 Markdown files. It can also be an Obsidian vault. Start with a file called `Payments.md` containing a heading `## Retries` followed by a short note. No Obsidian plugin or cloud service is required.
+<details>
+<summary><strong>Architecture Note: Local Today, Enterprise-Ready Tomorrow</strong></summary>
 
-```powershell
-$vault = Read-Host "Path to the demo folder"
-if ([string]::IsNullOrWhiteSpace($vault)) { throw "Choose a folder" }
-$found = go run ./cmd/harness find "Retries" --vault $vault | ConvertFrom-Json
-$found.matches
-if ($found.matches.Count) {
-    go run ./cmd/harness read $found.matches[0].ref --vault $vault
-}
-```
+Arturito stays 100% local and lightweight today while defining clean Go seams in [internal/review/ports.go](internal/review/ports.go) (`KnowledgeStore`, `RuleStore`, `TopologyStore`, `DriftChecker`) plus `external_refs` metadata on rules and services. When an enterprise rollout needs Jira, Confluence, Backstage, Kafka Schema Registry, or caller-level ACLs, adapters plug into those interfaces without rewriting the CLI or MCP layer. See [docs/usage.md](docs/usage.md#before-sharing-a-service) for multi-user governance requirements.
 
-With no folder, `find` and `read` use the embedded notes. To enable the two additional MCP tools, launch the server with arguments `mcp --vault <folder>`. Only the operator chooses the root. The model can call `find_notes` with a query and `read_section` with a returned reference. The original `search_knowledge`, `trace_dependencies` and `review_refund` always use the built-in fictional catalog.
+</details>
 
-Search returns up to five matches with a relative path, heading, revision reference and 140-character preview. Check `more` and `truncated` before drawing conclusions. Read a section in pages of 2,000 characters using `--offset` and the previous `next_offset`. Editing or deleting a file invalidates its old references.
+---
 
-Each request rescans the selected folder. Use small vaults of up to 500 notes, 512 KiB per note and 8 MiB total. The scanner skips dot-prefixed names, symbolic links and directories called Attachments or Adjuntos. It splits simple Markdown headings and leaves wiki links as text. It never follows a link from a note. Notes cannot change the executable policy.
-
-Treat all visible text as potentially shared with the calling client. Local file access does not prevent a hosted assistant from receiving excerpts. Use only data approved for that client.
-
-### Local retrieval with EmbeddingGemma 2
-
-All embedding paths use the text component of EmbeddingGemma 2. The Go keyword commands still work without Python. For semantic search, supply these process settings from a trusted environment.
-
-- `ARTURITO_PYTHON` points to an absolute Python 3.11+ executable with SQLite. Tested on Python 3.12 with NumPy 2.3.5, ONNX Runtime 1.23.2 and tokenizers 0.22.1.
-- `ARTURITO_MODEL_DIR` points to a trusted absolute directory outside the vault. Put `tokenizer.json`, `onnx/model_quantized.onnx` and `onnx/model_quantized.onnx_data` from the [pinned ONNX export](https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/tree/daa72c51243991dfcaf9f9137d2c573d8f7790c0) together directly under its `gemma2` subdirectory. Dependencies can live under its `packages` subdirectory. The encoder checks asset hashes before inference.
-
-Standalone `harness semantic "delivery address" --vault <folder>` and `semantic_notes` use the same 768-dimensional encoder and overlapping 512-token windows in memory. The standalone API ranks by cosine similarity. Use project mode for a persistent cache, hybrid ranking, scoped references and source checks.
-
-### Single-project retrieval
-
-Create a trusted profile outside the vault and checkout. Relative paths resolve from the profile location. For a new profile the model defaults to `gemma2`. Update old profiles explicitly before using them.
-
-```json
-{"vault":"../notes","model":"gemma2","cache":true}
-```
-
-```sh
-harness index --profile /path/to/pilot.profile.json
-harness ask --profile /path/to/pilot.profile.json --exact --stats -- "OrderConfirmed.v1"
-harness read --profile /path/to/pilot.profile.json --offset 0 REF
-harness mcp --profile /path/to/pilot.profile.json
-```
-
-Use stable, unique headings for event IDs, decisions, and business rules. An exact match returns one excerpt without embedding or refreshing the index. Duplicate headings for that query produce an ambiguity error. Other queries combine keyword and vector scores. The cosine floor of 0.60 is provisional and high lexical overlap can also qualify a result. Validate a passage before relying on any value or exception.
-
-Use `--exact` or `ask_project` with `{"query":"OrderConfirmed.v1","exact":true}` to require a unique heading. Matching ignores case and surrounding whitespace. A missing heading returns zero matches and duplicate headings raise an error. This path works without the embedding model. Omit the flag to allow hybrid search when there is no heading match.
-
-Project MCP exposes `ask_project` and `read_section` by default. A profile with [reviewed memory](#reviewed-memory) also exposes `recall_reviewed`, `route_context` and the optional `arturito_prompt` hook handler. Restart to change profiles. Three previews share a 1,600-byte compact JSON budget. Use the returned ref and offset to read a detail page of up to 600 characters. Project scans are limited to 500 Markdown files, 512 KiB each, 8 MiB total and 4,096 nonempty sections or model windows. The encoder timeout is three minutes for queries and 30 minutes for explicit indexing. Split large projects by domain.
-
-Caching is opt-in. `index` needs caching and returns counts only. It can warm the cache before the first question. Each successful index or hybrid search rescans current notes, computes only missing window vectors and prunes unused entries. Queries are never cached. Stats on stderr distinguish exact matches and newly computed vectors. SQLite files in `.arturito-cache` beside the profile are partitioned by profile path, vault and model. They contain sensitive unencrypted digests and vectors. Retire old caches explicitly. A profile does not isolate other local users or tools. Hosted clients can receive retrieved text.
-
-### Fast term search
-
-Use `harness ask --profile /path/to/pilot.profile.json --keywords -- "outbox relay"` or `ask_project` with `{"query":"outbox relay","keywords":true}` for inexpensive discovery. This mode uses the existing Go term scorer, favors heading hits and skips Python and model inference. A profile with `"model":"none"` selects this behavior by default and disables vector indexing. Other profiles still use Gemma for general questions. Encoder failures remain visible. Use `--exact` alone when looking up a specific version. Keyword hits can include other versions.
-
-### Reviewed memory
-
-For an opt-in local profile, the operator sets `memory` to a unique random 32-character lowercase hexadecimal identifier and maintains a trusted directory `memory/<identifier>/approved` beside the profile, outside the vault and Git. The Go API is read-only. Keep draft and rejected records outside both the approved directory and the Markdown vault.
-
-#### Select context for a task
-
-```sh
-echo 'Review order retries v1' | harness route --profile /path/to/pilot.profile.json
-```
-
-The equivalent MCP call is `route_context` with `{"task":"Review order retries v1"}`. The selector matches a domain and topic against approved key names such as `orders.v1.retry`, using limited English and Spanish aliases. It skips model inference. Keep the task under 32 KiB. A host can use the result to decide what to include.
-
-- `skip` adds no evidence for a self-contained task.
-- `preload` supplies up to four reviewed rules within 3,200 bytes of compact JSON. Reuse their exceptions and citations.
-- `verify` withholds invalid claims. Check their sources before use.
-- `mcp` leaves unresolved questions to scoped discovery. Confirm ambiguous versions before selecting one.
-
-The optional `arturito_prompt` handler accepts a host's `prompt` and `cwd` for a `UserPromptSubmit` hook. Start the local MCP process in the trusted project root. A different working directory suppresses enrichment. Enable this only when the operator approves passing the entire prompt to that server and selected evidence to the host. No hook is installed automatically. Routing is heuristic and can miss constraints. Verify consequential behavior against the code and tests.
-
-#### Look up reviewed keys
-
-```sh
-harness recall --profile /path/to/pilot.profile.json -- 'orders.*'
-harness recall --profile /path/to/pilot.profile.json --after orders.v1.retry -- 'orders.*'
-harness recall --profile /path/to/pilot.profile.json -- 'orders.v1.retry,orders.v1.replay'
-```
-
-The corresponding MCP input is `{"keys":"orders.v1.retry,orders.v1.replay"}`. A prefix returns up to 12 names only. If `more` is true, pass the returned `next_after` as `--after` or the MCP field `after` with the same prefix. Exact lookup checks up to six keys without an encoder. Each trusted `<key>.json` contains the matching `scope` and `key`, a concise `fact`, its `exception`, an RFC 3339 `reviewed` timestamp, and distinct `source` and `test` objects. Each object uses a repository-relative display `name`, absolute `file` and reviewed `sha256`. These files are local operator state. Restrict write access to the operator.
-
-Only `reviewed` results return claims. A missing record, invalid record or changed input returns `missing`, `unverified` or `stale` respectively. Project-wide source check errors block the request. A matching digest confirms the reviewed file bytes. Check that the cited test passes, the rule applies and the implementation is deployed before claiming those outcomes.
-
-### Keeping notes current
-
-Optionally add `checks` to a trusted profile. Each item contains a unique `name`, a `file` path to a reviewed local file, and its full hexadecimal `sha256`. Use at most 24 regular files of up to 4 MiB each. Select high-impact inputs such as event schemas, manifests and contract tests. Only the profile can select these files. Their contents are hashed locally and never sent to the encoder.
-
-If any tracked file changes or becomes unavailable, project searches, reads and indexing stop with the corresponding label. Review the change, correct the affected note, run the relevant tests, then update the digest and restart MCP. Never refresh fingerprints automatically. Untracked changes still require review. These checks detect byte changes and do not prove the notes are complete or correct. Standalone vault commands bypass profile checks, so use the project interface for scoped work.
-
-## Reproduce the offline evaluation
-
-Run `go run ./cmd/eval` at the repository root. The [synthetic cases](cmd/eval/cases.go) use only Go's standard library and the embedded catalog. No model, database, API credentials or network access are needed with a compatible local Go toolchain.
-
-| What changes? | Expected result |
-| --- | --- |
-| 49,999 or 50,000 cents | Standard review |
-| 50,001 cents | Second reviewer required |
-| Search for an absent approver record | Empty evidence list |
-| Unknown service or invalid amount | Explicit error |
-
-The JSON report lists inputs, observed routes, sources, dependency paths and errors. A mismatch includes the expected result and causes a nonzero exit. Invalid embedded policies stop the run before scoring. The `checkout-v1` baseline covers 13 cases and 14 scripted calls. The tests also launch a real MCP session separately.
-
-- `response_bytes` counts compact JSON bytes for domain responses. Errors use a single `error` field. The measurement excludes CLI indentation and MCP framing.
-- `domain_ns` times each Go operation once. It excludes startup and serialization. Timing varies across runs.
-- These are scripted checks. They do not score model reasoning, tool selection or token use.
-
-### Change a policy
-
-For an intentional change, review the rule and version in `internal/review/data/policy.json`, then run `go generate ./internal/review` to rebuild the note. Review the diff and independently check the expected decisions in the tests and evaluation cases. Rebuild the CLI and restart any MCP process to load the new files.
-
-To reproduce the failure in a disposable checkout, edit only the words “Above 50,000” in `internal/review/data/policy.md` to “At or above 50,000”. Running `go run ./cmd/eval` should now report a disagreement. Regenerate the note to restore it. A code-only change from `>` to `>=` in the exclusive branch of `requiresSecond` instead fails the `at-limit` case.
-
-## Ask Arturito
-
-Open this checkout in a coding agent that supports repository skills under `.agents/skills`. In Codex, try the following prompt with the project open.
-
-> $arturito Review a USD 500.01 refund, name the affected service owners and explain how to retry safely. Who approved it? Cite your evidence.
-
-The agent can use the CLI from the checkout. To use MCP instead, connect the binary as described below. In clients without skill discovery, give the agent the [review instructions](.agents/skills/arturito/SKILL.md) directly.
-
-### What to look for
-
-The review tool returns the route and the dependency paths together. A second lookup for `idempotency` supplies the retry rule. The agent can identify a required second reviewer, but there is no record of who approved a refund. This distinction is the point of the demo.
-
-## Connect over MCP
-
-Build the executable once. Rebuild after editing the embedded data.
-
-```powershell
-# Windows
-go build -o bin/harness.exe ./cmd/harness
-(Resolve-Path .\bin\harness.exe).Path
-```
-
-```sh
-# macOS or Linux
-go build -o bin/harness ./cmd/harness
-```
-
-In an MCP client that supports local stdio servers, use the absolute path to that binary as the command and `mcp` as its single argument. The client launches the process. The executable requires no network listener or model credentials.
-
-## Scope
-
-The host supplies the language model. The default harness uses keyword lookup, a hand-authored service graph and an executable rule. Semantic retrieval is optional. The tests compare CLI and MCP outputs. They do not establish the accuracy of an AI assistant's prose. No customer records, live payments or model credentials are needed.
-
-## Contributing
-
-To propose a change, [fork Arturito](https://github.com/EdsonGarcia13/ai-harness-arturito/fork), create a branch in your fork and run the checks below. Use synthetic data in examples and tests.
+## 🤝 Verification & Contributing
 
 ```sh
 go mod verify
 go vet ./...
 go test -v ./...
+go run ./cmd/eval
 ```
 
-Open a pull request against `main` with a reproducible example and tests for the behavior you changed. GitHub Actions runs checks on pushes and pull requests.
+Use synthetic fixtures only — keep real proprietary data, tokens, and machine-specific paths out of commits.
 
-## License
-
-Arturito is available under the [MIT License](LICENSE). You can use, modify and distribute it, including commercially, without creating a fork. Include the copyright and permission notices in all copies or substantial portions of the software.
+Licensed under the [MIT License](LICENSE).

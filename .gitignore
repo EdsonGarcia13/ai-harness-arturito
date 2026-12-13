@@ -11,6 +11,8 @@
 .idea/
 .vscode/
 *.profile.json
+*.profile.json.*
+*.sync.json
 .arturito-cache/
 *.sqlite3*
 *.onnx
@@ -21,7 +23,6 @@
 *.db-*
 *.sqlite
 *.sqlite-*
-*.profile.json.*
 **/.obsidian/
 /perfiles/
 /local-model/

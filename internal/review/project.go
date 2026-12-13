@@ -14,28 +14,43 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
 //go:embed project.py
 var projectEncoder string
 
+const maxProfileBytes = 65536
+
 type Project struct {
-	keywordsOnly bool
-	memoryDir    string
-	memoryID     string
-	root         *os.Root
-	notes        Notes
-	cache        string
-	checks       []SourceCheck
+	mu             sync.RWMutex
+	profilePath    string
+	profileDir     string
+	profileModTime time.Time
+	keywordsOnly   bool
+	memoryDir      string
+	memoryID       string
+	topologyPath   string
+	root           *os.Root
+	notes          Notes
+	cache          string
+	repos          map[string]RepoConfig
+	checks         []SourceCheck
+	watches        []SourceWatch
+	aliases        map[string]string
 }
 
 type profile struct {
-	Memory string        `json:"memory,omitempty"`
-	Vault  string        `json:"vault"`
-	Model  string        `json:"model"`
-	Cache  bool          `json:"cache"`
-	Checks []SourceCheck `json:"checks,omitempty"`
+	Memory   string            `json:"memory,omitempty"`
+	Vault    string            `json:"vault"`
+	Model    string            `json:"model"`
+	Cache    bool              `json:"cache"`
+	Topology string            `json:"topology,omitempty"`
+	Repos    []RepoConfig      `json:"repos,omitempty"`
+	Checks   []SourceCheck     `json:"checks,omitempty"`
+	Watches  []SourceWatch     `json:"watches,omitempty"`
+	Aliases  map[string]string `json:"aliases,omitempty"`
 }
 
 func canonical(path string) (string, error) {
@@ -46,36 +61,56 @@ func canonical(path string) (string, error) {
 	return filepath.EvalSymlinks(abs)
 }
 
+func parseProfileFile(path string) (profile, time.Time, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return profile{}, time.Time{}, err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return profile{}, time.Time{}, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxProfileBytes+1))
+	var cfg profile
+	dec := json.NewDecoder(bytes.NewReader(bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf"))))
+	dec.DisallowUnknownFields()
+	if err != nil || len(raw) > maxProfileBytes || dec.Decode(&cfg) != nil || dec.Decode(new(any)) != io.EOF || strings.TrimSpace(cfg.Vault) == "" || (cfg.Model != "" && cfg.Model != "gemma2" && cfg.Model != "none") {
+		return profile{}, time.Time{}, errors.New("invalid profile: specify vault, optional model gemma2 or none, cache, repos, topology, checks, watches and aliases")
+	}
+	return cfg, info.ModTime(), nil
+}
+
 // Profiles are trusted local configuration. Only the operator chooses a root.
 func OpenProject(file string) (*Project, error) {
 	path, err := canonical(file)
 	if err != nil {
 		return nil, errors.New("cannot locate project profile")
 	}
-	f, err := os.Open(path)
+	cfg, modTime, err := parseProfileFile(path)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, 8193))
-	var cfg profile
-	dec := json.NewDecoder(bytes.NewReader(bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf"))))
-	dec.DisallowUnknownFields()
-	if err != nil || len(raw) > 8192 || dec.Decode(&cfg) != nil || dec.Decode(new(any)) != io.EOF || strings.TrimSpace(cfg.Vault) == "" || (cfg.Model != "" && cfg.Model != "gemma2" && cfg.Model != "none") {
-		return nil, errors.New("invalid profile: specify vault, optional model gemma2 or none, cache and checks")
-	}
 	dir := filepath.Dir(path)
-	if !filepath.IsAbs(cfg.Vault) {
-		cfg.Vault = filepath.Join(dir, cfg.Vault)
+	vaultCfg := cfg.Vault
+	if !filepath.IsAbs(vaultCfg) {
+		vaultCfg = filepath.Join(dir, vaultCfg)
 	}
-	vault, err := canonical(cfg.Vault)
+	vault, err := canonical(vaultCfg)
 	if err != nil {
 		return nil, errors.New("cannot locate project vault")
 	}
 	if rel, e := filepath.Rel(vault, dir); e == nil && filepath.IsLocal(rel) {
 		return nil, errors.New("keep profiles outside the vault")
 	}
-	p := &Project{checks: cfg.Checks, keywordsOnly: cfg.Model == "none"}
+	p := &Project{
+		profilePath:    path,
+		profileDir:     dir,
+		profileModTime: modTime,
+		checks:         cfg.Checks,
+		watches:        cfg.Watches,
+		keywordsOnly:   cfg.Model == "none",
+	}
 	if cfg.Memory != "" {
 		if !memoryIDPattern.MatchString(cfg.Memory) {
 			return nil, errors.New("invalid memory scope")
@@ -86,7 +121,7 @@ func OpenProject(file string) (*Project, error) {
 			return nil, errors.New("keep memory outside the vault")
 		}
 	}
-	if err := p.prepareChecks(dir); err != nil {
+	if err := p.applyDynamicConfig(dir, vault, cfg); err != nil {
 		return nil, err
 	}
 	scope := path + "\x00" + vault
@@ -115,7 +150,122 @@ func OpenProject(file string) (*Project, error) {
 	p.notes = Notes{Files: p.root.FS(), scope: scope}
 	return p, nil
 }
+
+func (p *Project) applyDynamicConfig(dir, vault string, cfg profile) error {
+	if err := p.prepareRepos(dir, cfg.Repos); err != nil {
+		return err
+	}
+	p.checks = cfg.Checks
+	if err := p.prepareChecks(dir); err != nil {
+		return err
+	}
+	p.watches = cfg.Watches
+	if err := p.prepareWatches(dir); err != nil {
+		return err
+	}
+	p.topologyPath = ""
+	if strings.TrimSpace(cfg.Topology) != "" {
+		top := cfg.Topology
+		if !filepath.IsAbs(top) {
+			top = filepath.Join(dir, top)
+		}
+		top = filepath.Clean(top)
+		if vault != "" {
+			if rel, e := filepath.Rel(vault, top); e == nil && filepath.IsLocal(rel) {
+				return errors.New("keep topology outside the vault")
+			}
+		}
+		p.topologyPath = top
+	}
+	p.aliases = normalizeAliases(cfg.Aliases)
+	return nil
+}
+
+func normalizeAliases(raw map[string]string) map[string]string {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(raw))
+	for k, v := range raw {
+		lk := strings.TrimSpace(routeAccents.Replace(strings.ToLower(k)))
+		lv := strings.TrimSpace(routeAccents.Replace(strings.ToLower(v)))
+		if lk != "" && lv != "" {
+			out[lk] = lv
+		}
+	}
+	return out
+}
+
+// maybeReloadProfile refreshes checks, watches, repos, topology, and aliases
+// when the operator updates the profile on disk so long-lived MCP sessions stay current.
+func (p *Project) maybeReloadProfile() error {
+	if p.profilePath == "" {
+		return nil
+	}
+	info, err := os.Stat(p.profilePath)
+	if err != nil {
+		return errors.New("project profile unavailable")
+	}
+	p.mu.RLock()
+	unchanged := info.ModTime().Equal(p.profileModTime)
+	p.mu.RUnlock()
+	if unchanged {
+		return nil
+	}
+	cfg, modTime, err := parseProfileFile(p.profilePath)
+	if err != nil {
+		return err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if cfg.Memory != p.memoryID {
+		return errors.New("profile memory scope changed: restart MCP to switch projects")
+	}
+	tmp := &Project{checks: cfg.Checks, watches: cfg.Watches}
+	if err := tmp.applyDynamicConfig(p.profileDir, "", cfg); err != nil {
+		return err
+	}
+	p.repos = tmp.repos
+	p.checks = tmp.checks
+	p.watches = tmp.watches
+	p.topologyPath = tmp.topologyPath
+	p.aliases = tmp.aliases
+	p.profileModTime = modTime
+	return nil
+}
+
+// AllowsWorkdir reports whether cwd is equal to or inside any repo registered
+// in the profile, supporting multi-repo sessions safely.
+func (p *Project) AllowsWorkdir(cwd string) bool {
+	if err := p.maybeReloadProfile(); err != nil {
+		return false
+	}
+	target, err := canonical(cwd)
+	if err != nil {
+		return false
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	for _, r := range p.repos {
+		repoRoot, err := canonical(r.Path)
+		if err != nil {
+			continue
+		}
+		if rel, err := filepath.Rel(repoRoot, target); err == nil && (rel == "." || filepath.IsLocal(rel)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Project) TopologyEnabled() bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.topologyPath != ""
+}
+
 func (p *Project) Close() error { return p.root.Close() }
+
 func (p *Project) Read(in SectionInput) (Section, error) {
 	if err := p.CheckSources(); err != nil {
 		return Section{}, err
@@ -195,6 +345,7 @@ func (p *Project) Index(ctx context.Context) (Stats, error) {
 	_, stats, err := p.retrieve(ctx, SearchInput{}, indexOnly)
 	return stats, err
 }
+
 func (p *Project) retrieve(ctx context.Context, in SearchInput, mode retrievalMode) (EvidencePage, Stats, error) {
 	var result ranking
 	page := EvidencePage{Matches: []Passage{}}

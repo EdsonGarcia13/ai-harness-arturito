@@ -29,7 +29,15 @@ func TestReviewedFacts(t *testing.T) {
 		put(t, file, name)
 		return SourceCheck{name, file, fmt.Sprintf("%x", sha256.Sum256([]byte(name)))}
 	}
-	r := memoryRecord{scope, key, "Three retries", "Except during replay", check("source"), check("test"), "2026-12-12T01:00:00Z"}
+	r := memoryRecord{
+		Scope:     scope,
+		Key:       key,
+		Fact:      "Three retries",
+		Exception: "Except during replay",
+		Source:    check("source"),
+		Test:      check("test"),
+		Reviewed:  "2026-12-12T01:00:00Z",
+	}
 	save := func() {
 		b, err := json.Marshal(r)
 		if err != nil {

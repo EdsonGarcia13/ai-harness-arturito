@@ -27,7 +27,15 @@ func TestAdaptiveRouting(t *testing.T) {
 	}
 	source, test := proof("policy"), proof("test")
 	save := func(key, id, body string) {
-		r := memoryRecord{id, key, body, body, source, test, "2026-12-12T00:00:00Z"}
+		r := memoryRecord{
+			Scope:     id,
+			Key:       key,
+			Fact:      body,
+			Exception: body,
+			Source:    source,
+			Test:      test,
+			Reviewed:  "2026-12-12T00:00:00Z",
+		}
 		b, err := json.Marshal(r)
 		if err != nil {
 			t.Fatal(err)

@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/EdsonGarcia13/ai-harness-arturito/internal/review"
 	"github.com/spf13/cobra"
@@ -33,7 +35,19 @@ func write(cmd *cobra.Command, v any, err error) error {
 }
 
 func command(c *review.Catalog) *cobra.Command {
-	root := &cobra.Command{Use: "harness", Short: "Arturito | Trace services and review fictional refunds", SilenceUsage: true, SilenceErrors: true}
+	root := &cobra.Command{
+		Use:   "harness",
+		Short: "Arturito | Plug-in engineering bot for legacy & distributed systems",
+		Long: `   ╭─┴─╮
+  ╭┤◉ ◉├╮  ARTURITO · Local Plug-In Engineering Harness
+  ╰┤ ‿ ├╯  "Bzz-click! Evidence first, zero regressions."
+   ╰┬─┬╯
+
+Plug into legacy repos and distributed microservices with SHA-256-verified rules,
+glob schema watches, Kafka blast-radius tracing, and read-only MCP tools.`,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+	}
 	root.CompletionOptions.DisableDefaultCmd = true
 	var vault, profile string
 	var stats, exact, keywords bool
@@ -95,7 +109,123 @@ func command(c *review.Catalog) *cobra.Command {
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(out)
 			})
 		}}
-	root.AddCommand(ask, index, recall, route)
+	impact := &cobra.Command{Use: "impact TARGET", Short: "Trace distributed sync and Kafka blast radius for a service, topic, or event", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return withProject(func(p *review.Project) error {
+				out, err := p.Impact(review.ImpactInput{Target: args[0]})
+				return write(cmd, out, err)
+			})
+		}}
+
+	// Operator-only local lifecycle commands (never exposed over MCP).
+	var initName string
+	initCmd := &cobra.Command{Use: "init DIR", Short: "Scaffold a new local project workspace outside Git", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			out, err := review.InitProject(args[0], initName)
+			return write(cmd, out, err)
+		}}
+	initCmd.Flags().StringVar(&initName, "name", "project", "Profile filename prefix (e.g. orders-platform)")
+
+	var syncFetch, syncAccept bool
+	syncCmd := &cobra.Command{Use: "sync", Short: "Check git freshness, pinned checks, and glob watches (use --accept after review)", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if vault != "" || profile == "" {
+				return fmt.Errorf("use --profile alone to select a project")
+			}
+			out, err := review.SyncProject(cmd.Context(), profile, review.SyncOptions{Fetch: syncFetch, Accept: syncAccept})
+			return write(cmd, out, err)
+		}}
+	syncCmd.Flags().BoolVar(&syncFetch, "fetch", false, "Run read-only git fetch on registered repos before checking drift")
+	syncCmd.Flags().BoolVar(&syncAccept, "accept", false, "Accept reviewed check/watch digests and update local sync state")
+
+	var doctorStrict bool
+	doctorCmd := &cobra.Command{Use: "doctor", Short: "Run pre-flight health checks across rules, watches, vault headings, topology, and repos", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if vault != "" || profile == "" {
+				return fmt.Errorf("use --profile alone to select a project")
+			}
+			out, err := review.DoctorProject(cmd.Context(), profile)
+			if err != nil {
+				return err
+			}
+			if err := write(cmd, out, nil); err != nil {
+				return err
+			}
+			if doctorStrict && !out.Healthy {
+				return errors.New("doctor found issues requiring operator attention")
+			}
+			return nil
+		}}
+	doctorCmd.Flags().BoolVar(&doctorStrict, "strict", false, "Return nonzero exit code when issues are detected")
+
+	ruleCmd := &cobra.Command{Use: "rule", Short: "Operator-only commands to add or refresh approved rules"}
+	var ruleKey, ruleFact, ruleException, ruleSource, ruleTest, ruleRepo, ruleTestRepo, ruleRefs string
+	ruleAddCmd := &cobra.Command{Use: "add", Short: "Create or update an approved local rule with SHA-256 verification", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if vault != "" || profile == "" {
+				return fmt.Errorf("use --profile alone to select a project")
+			}
+			var refs []string
+			if strings.TrimSpace(ruleRefs) != "" {
+				refs = strings.Split(ruleRefs, ",")
+			}
+			out, err := review.AddRule(profile, review.AddRuleInput{
+				Key:          ruleKey,
+				Fact:         ruleFact,
+				Exception:    ruleException,
+				Source:       ruleSource,
+				Test:         ruleTest,
+				Repo:         ruleRepo,
+				TestRepo:     ruleTestRepo,
+				ExternalRefs: refs,
+			})
+			return write(cmd, out, err)
+		}}
+	ruleAddCmd.Flags().StringVar(&ruleKey, "key", "", "Lowercase dotted rule key (e.g. orders.v1.retry)")
+	ruleAddCmd.Flags().StringVar(&ruleFact, "fact", "", "Concise single-line invariant or business rule")
+	ruleAddCmd.Flags().StringVar(&ruleException, "exception", "", "Known exception (optional when creating an observed rule)")
+	ruleAddCmd.Flags().StringVar(&ruleSource, "source", "", "Source file proving the rule")
+	ruleAddCmd.Flags().StringVar(&ruleTest, "test", "", "Regression/characterization test file (omit to mark status=observed)")
+	ruleAddCmd.Flags().StringVar(&ruleRepo, "repo", "", "Registered repo name for portable relative source path")
+	ruleAddCmd.Flags().StringVar(&ruleTestRepo, "test-repo", "", "Registered repo name for test file (defaults to --repo)")
+	ruleAddCmd.Flags().StringVar(&ruleRefs, "refs", "", "Optional comma-separated external references (e.g. JIRA-123,ADR-04)")
+
+	var refreshAll bool
+	ruleRefreshCmd := &cobra.Command{Use: "refresh [KEY]", Short: "Refresh SHA-256 digests for one rule or all stale rules after review", Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if vault != "" || profile == "" {
+				return fmt.Errorf("use --profile alone to select a project")
+			}
+			key := ""
+			if len(args) == 1 {
+				key = args[0]
+			}
+			out, err := review.RefreshRules(profile, key, refreshAll)
+			return write(cmd, out, err)
+		}}
+	ruleRefreshCmd.Flags().BoolVar(&refreshAll, "all", false, "Refresh all stale rules whose source or test files changed")
+	ruleCmd.AddCommand(ruleAddCmd, ruleRefreshCmd)
+
+	root.AddCommand(ask, index, recall, route, impact, initCmd, syncCmd, doctorCmd, ruleCmd)
+	root.AddCommand(&cobra.Command{
+		Use:   "about",
+		Short: "Meet Arturito (local plug-in diagnostics bot)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			_, err := fmt.Fprint(cmd.OutOrStdout(), `   ╭─┴─╮
+  ╭┤◉ ◉├╮  Bzz-click! I'm Arturito — your local plug-in engineering bot.
+  ╰┤ ‿ ├╯  I guard legacy invariants, watch schemas for drift, and map
+   ╰┬─┬╯   Kafka/microservice blast radius so your AI agent never guesses.
+
+Quick start:
+  harness init ../my-project-harness --name my-project
+  harness sync   --profile ../my-project-harness/my-project.profile.json --fetch
+  harness doctor --profile ../my-project-harness/my-project.profile.json
+  harness impact --profile ../my-project-harness/my-project.profile.json <service|topic|event>
+`)
+			return err
+		},
+	})
 	var offset int
 	withNotes := func(fn func(review.Notes) error) error {
 		if vault == "" {
@@ -146,7 +276,7 @@ func command(c *review.Catalog) *cobra.Command {
 				return write(cmd, out, err)
 			})
 		}}
-	for _, sub := range []*cobra.Command{ask, index, read, server, recall, route} {
+	for _, sub := range []*cobra.Command{ask, index, read, server, recall, route, impact, syncCmd, doctorCmd, ruleAddCmd, ruleRefreshCmd} {
 		sub.Flags().StringVar(&profile, "profile", "", "Trusted local project JSON outside the vault")
 	}
 	for _, sub := range []*cobra.Command{find, read, server, semantic} {

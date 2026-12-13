@@ -115,3 +115,130 @@ func TestProjectMCP(t *testing.T) {
 		t.Fatal("accepted ambiguous source")
 	}
 }
+
+func TestDistributedProjectCLIAndMCP(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "harness.exe")
+	if b, err := exec.CommandContext(ctx, "go", "build", "-o", exe, ".").CombinedOutput(); err != nil {
+		t.Fatal(err, string(b))
+	}
+	workspace := filepath.Join(dir, "state")
+	repoDir := filepath.Join(dir, "orders-svc")
+	if err := os.MkdirAll(filepath.Join(repoDir, "schemas"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "schemas", "OrderPlaced.v1.avsc"), []byte(`{"name":"OrderPlaced"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "outbox.go"), []byte("package orders"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.CommandContext(ctx, exe, "init", workspace, "--name", "orders").CombinedOutput()
+	if err != nil {
+		t.Fatal(err, string(out))
+	}
+	var initRep review.InitReport
+	if err := json.Unmarshal(out, &initRep); err != nil {
+		t.Fatal(err, string(out))
+	}
+	topJSON := `{
+  "services": {
+    "orders": {
+      "owner": "Checkout",
+      "repo": "orders",
+      "migration_state": "dual_write",
+      "produces": [
+        {"topic": "orders.events.v1", "event": "OrderPlaced.v1", "partition_key": "order_id", "outbox": true}
+      ],
+      "rules": ["orders.v1.outbox"]
+    },
+    "payments": {
+      "owner": "Transactions",
+      "consumes": [
+        {"topic": "orders.events.v1", "event": "OrderPlaced.v1", "consumer_group": "payments-cg", "idempotency_key": "event_id", "dlq": "payments.dlq"}
+      ]
+    }
+  }
+}`
+	if err := os.WriteFile(initRep.Topology, []byte(topJSON), 0600); err != nil {
+		t.Fatal(err)
+	}
+	profJSON := `{
+  "memory": "` + initRep.MemoryID + `",
+  "vault": "vault",
+  "model": "none",
+  "topology": "topology.json",
+  "repos": [{"name": "orders", "path": ` + mustJSON(t, repoDir) + `}],
+  "watches": [{"name": "orders-schemas", "repo": "orders", "patterns": ["schemas/**/*.avsc"]}]
+}`
+	if err := os.WriteFile(initRep.Profile, []byte(profJSON), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := exec.CommandContext(ctx, exe, "sync", "--profile", initRep.Profile, "--accept").CombinedOutput(); err != nil {
+		t.Fatal(err, string(b))
+	}
+	if b, err := exec.CommandContext(ctx, exe, "rule", "add", "--profile", initRep.Profile, "--key", "orders.v1.outbox", "--fact", "Use outbox table", "--source", "outbox.go", "--repo", "orders").CombinedOutput(); err != nil {
+		t.Fatal(err, string(b))
+	}
+	if b, err := exec.CommandContext(ctx, exe, "doctor", "--profile", initRep.Profile, "--strict").CombinedOutput(); err != nil {
+		t.Fatal("expected strict doctor to pass:", err, string(b))
+	}
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "dist-check", Version: "1"}, nil)
+	sess, err := client.Connect(ctx, &mcp.CommandTransport{Command: exec.CommandContext(ctx, exe, "mcp", "--profile", initRep.Profile)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	list, err := sess.ListTools(ctx, nil)
+	if err != nil || len(list.Tools) != 6 {
+		t.Fatal("expected 6 project tools with topology enabled:", list, err)
+	}
+
+	// Verify CLI and MCP parity for trace_impact.
+	mcpRes, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "trace_impact", Arguments: review.ImpactInput{Target: "OrderPlaced.v1"}})
+	if err != nil || mcpRes.IsError {
+		t.Fatal(mcpRes, err)
+	}
+	cliRaw, err := exec.CommandContext(ctx, exe, "impact", "--profile", initRep.Profile, "--", "OrderPlaced.v1").CombinedOutput()
+	if err != nil {
+		t.Fatal(err, string(cliRaw))
+	}
+	var cliObj any
+	if err := json.Unmarshal(cliRaw, &cliObj); err != nil || !reflect.DeepEqual(cliObj, mcpRes.StructuredContent) {
+		t.Fatal("CLI/MCP impact mismatch:", string(cliRaw), mcpRes.StructuredContent)
+	}
+
+	// Multi-repo CWD allowed by arturito_prompt hook!
+	hookRes, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "arturito_prompt", Arguments: submitInput{Prompt: "Check orders v1 outbox", CWD: repoDir}})
+	if err != nil || hookRes.IsError {
+		t.Fatal(hookRes, err)
+	}
+	hookBytes, _ := json.Marshal(hookRes.StructuredContent)
+	if !strings.Contains(string(hookBytes), "orders.v1.outbox") || !strings.Contains(string(hookBytes), "needs_test") {
+		t.Fatal("expected preloaded observed rule in registered repo CWD:", string(hookBytes))
+	}
+
+	// Newly added schema triggers explicit drift alert inside arturito_prompt without restarting MCP!
+	if err := os.WriteFile(filepath.Join(repoDir, "schemas", "OrderCancelled.v1.avsc"), []byte(`{"name":"OrderCancelled"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	driftRes, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "arturito_prompt", Arguments: submitInput{Prompt: "Check orders v1 outbox", CWD: repoDir}})
+	if err != nil || driftRes.IsError {
+		t.Fatal(driftRes, err)
+	}
+	driftBytes, _ := json.Marshal(driftRes.StructuredContent)
+	if !strings.Contains(string(driftBytes), "drift alert") || !strings.Contains(string(driftBytes), "OrderCancelled.v1.avsc") {
+		t.Fatal("expected watch drift alert naming new schema:", string(driftBytes))
+	}
+}
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
