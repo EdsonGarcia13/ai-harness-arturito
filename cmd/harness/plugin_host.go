@@ -289,6 +289,29 @@ type addRepoUIInput struct {
 	Branch string `json:"branch,omitempty"`
 }
 
+func (h *pluginHost) reopenCurrent() error {
+	cur := h.Current()
+	if cur == nil {
+		return errors.New("no active project")
+	}
+	next, err := review.OpenProject(cur.ProfilePath())
+	if err != nil {
+		return err
+	}
+	h.mu.Lock()
+	old := h.current
+	h.current = next
+	cb := h.onSwitch
+	h.mu.Unlock()
+	if old != nil {
+		_ = old.Close()
+	}
+	if cb != nil {
+		cb()
+	}
+	return nil
+}
+
 func (h *pluginHost) AddRepo(ctx context.Context, in addRepoUIInput) (review.DashboardSnapshot, error) {
 	cur := h.Current()
 	if cur == nil {
@@ -299,6 +322,27 @@ func (h *pluginHost) AddRepo(ctx context.Context, in addRepoUIInput) (review.Das
 		Name:   in.Name,
 		Branch: in.Branch,
 	}); err != nil {
+		return review.DashboardSnapshot{}, err
+	}
+	if err := h.reopenCurrent(); err != nil {
+		return review.DashboardSnapshot{}, err
+	}
+	return h.Dashboard(ctx)
+}
+
+type removeRepoUIInput struct {
+	Name string `json:"name"`
+}
+
+func (h *pluginHost) RemoveRepo(ctx context.Context, in removeRepoUIInput) (review.DashboardSnapshot, error) {
+	cur := h.Current()
+	if cur == nil {
+		return review.DashboardSnapshot{}, errors.New("no active project")
+	}
+	if _, err := review.RemoveRepo(cur.ProfilePath(), in.Name); err != nil {
+		return review.DashboardSnapshot{}, err
+	}
+	if err := h.reopenCurrent(); err != nil {
 		return review.DashboardSnapshot{}, err
 	}
 	return h.Dashboard(ctx)

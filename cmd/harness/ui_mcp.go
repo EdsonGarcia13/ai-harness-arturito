@@ -188,6 +188,15 @@ func registerPluginUIApp(server *mcp.Server, host *pluginHost) {
 		return nil, out, err
 	})
 	mcp.AddTool(server, &mcp.Tool{
+		Name:        "arturito_app_remove_repo",
+		Description: "App-only repository removal driven by the human operator in the Arturito UI (unregisters repo and its own watches without touching other repos).",
+		Annotations: &mcp.ToolAnnotations{OpenWorldHint: &closed},
+		Meta:        arturitoAppOnlyMeta(),
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in removeRepoUIInput) (*mcp.CallToolResult, review.DashboardSnapshot, error) {
+		out, err := host.RemoveRepo(ctx, in)
+		return nil, out, err
+	})
+	mcp.AddTool(server, &mcp.Tool{
 		Name:        "arturito_app_pick_directory",
 		Description: "App-only native OS folder picker so the human operator can browse for a local repository directory.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},

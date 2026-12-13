@@ -173,6 +173,7 @@ const app = new App({ name: "Arturito", version: "0.4.0" }, {});
 let lastDashboard: DashboardData | null = null;
 let canCallServer = false;
 let activePanel: "none" | "new" | "link" | "repo" = "none";
+let pendingRemoveRepo = "";
 let panelError = "";
 
 function esc(s: unknown): string {
@@ -313,6 +314,21 @@ function renderDashboard(d: DashboardData): void {
     `;
   }
 
+  const repoChips = d.repos?.length
+    ? d.repos
+        .map((r) =>
+          d.can_switch && canCallServer
+            ? `<span class="repo-pill">${esc(r)} <button class="repo-x" data-remove-repo="${esc(r)}" title="Remove ${esc(r)} from this project">&times;</button></span>`
+            : pill(r, "muted")
+        )
+        .join(" ")
+    : `<span class="muted">Click + Add Repo to connect a microservice</span>`;
+
+  const confirmRemoveHtml =
+    pendingRemoveRepo && d.can_switch && canCallServer
+      ? `<div class="panel-box"><div class="panel-row"><span class="muted">Remove repo <strong>${esc(pendingRemoveRepo)}</strong> and its own watches from this project?</span><button class="btn btn-danger" id="btn-confirm-remove">Remove</button><button class="btn" id="btn-cancel-remove">Cancel</button></div></div>`
+      : "";
+
   const body = `
     ${switcherHtml}
     <div class="stats">
@@ -330,9 +346,8 @@ function renderDashboard(d: DashboardData): void {
     }
     <section class="sec">
       <div class="sec-title">Distributed Topology Explorer ${canCallServer ? "(click to trace blast radius)" : ""}</div>
-      <div class="chip-group"><span class="chip-lbl">Repos:</span> ${
-        d.repos?.length ? d.repos.map((r) => pill(r, "muted")).join(" ") : `<span class="muted">Click + Add Repo to connect a microservice</span>`
-      }</div>
+      <div class="chip-group"><span class="chip-lbl">Repos:</span> ${repoChips}</div>
+      ${confirmRemoveHtml}
       <div class="chip-group"><span class="chip-lbl">Services:</span> ${chips(d.services, "service")}</div>
       <div class="chip-group"><span class="chip-lbl">Events:</span> ${chips(d.events, "event")}</div>
       <div class="chip-group"><span class="chip-lbl">Topics:</span> ${chips(d.topics, "topic")}</div>
@@ -516,6 +531,37 @@ function renderDashboard(d: DashboardData): void {
     }
   });
   if (canCallServer) {
+    root.querySelectorAll<HTMLButtonElement>("[data-remove-repo]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        pendingRemoveRepo = btn.dataset.removeRepo || "";
+        panelError = "";
+        renderDashboard(d);
+      });
+    });
+    document.getElementById("btn-cancel-remove")?.addEventListener("click", () => {
+      pendingRemoveRepo = "";
+      renderDashboard(d);
+    });
+    document.getElementById("btn-confirm-remove")?.addEventListener("click", async () => {
+      const target = pendingRemoveRepo;
+      if (!target) return;
+      try {
+        const res = await app.callServerTool({ name: "arturito_app_remove_repo", arguments: { name: target } });
+        if (res.isError) {
+          panelError = extractToolError(res);
+          pendingRemoveRepo = "";
+          renderDashboard(d);
+          return;
+        }
+        pendingRemoveRepo = "";
+        panelError = "";
+        renderPayload(res.structuredContent);
+      } catch (err) {
+        panelError = String(err);
+        pendingRemoveRepo = "";
+        renderDashboard(d);
+      }
+    });
     root.querySelectorAll<HTMLButtonElement>("[data-impact]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const target = btn.dataset.impact;

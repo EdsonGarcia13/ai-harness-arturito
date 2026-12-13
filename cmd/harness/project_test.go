@@ -307,6 +307,16 @@ func TestPluginDataMCPAppUI(t *testing.T) {
 	if !strings.Contains(string(rb), `"orders-svc"`) || !strings.Contains(string(rb), `"orders.events.v1"`) {
 		t.Fatal("expected auto-discovered repo and Kafka topic in dashboard:", string(rb))
 	}
+	// Remove the repo via app-only RemoveRepo tool and verify it disappears cleanly.
+	remRes, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "arturito_app_remove_repo", Arguments: removeRepoUIInput{Name: "orders-svc"}})
+	if err != nil || remRes.IsError {
+		eb, _ := json.Marshal(remRes)
+		t.Fatal("arturito_app_remove_repo failed:", string(eb), err)
+	}
+	rmb, _ := json.Marshal(remRes.StructuredContent)
+	if strings.Contains(string(rmb), `"repos":["orders-svc"]`) {
+		t.Fatal("expected orders-svc removed from dashboard repos:", string(rmb))
+	}
 	// Switch back to default live without restarting MCP.
 	swRes, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "arturito_app_switch_profile", Arguments: switchProjectInput{Name: "default"}})
 	if err != nil || swRes.IsError {

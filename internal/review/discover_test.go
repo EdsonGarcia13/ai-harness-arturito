@@ -181,4 +181,22 @@ func TestAddRepoPreservesPendingDriftAndCaseREST(t *testing.T) {
 	if err := p.CheckSources(); err == nil || !strings.Contains(err.Error(), "OrderController.cs") {
 		t.Fatal("expected case-preserving Controllers/ watch to catch edit, got:", err)
 	}
+
+	// RemoveRepo works even after Beta's folder was deleted from disk, and preserves Alpha's pending drift!
+	put(t, alphaSchema, `{"type":"record","name":"OrderPlacedV1","doc":"drifted-again"}`)
+	if err := os.RemoveAll(beta); err != nil {
+		t.Fatal(err)
+	}
+	remRep, err := RemoveRepo(initRep.Profile, "beta")
+	if err != nil || remRep.Repo != "beta" || len(remRep.RemovedWatches) != 1 || !remRep.TopologyUpdated {
+		t.Fatal("unexpected RemoveRepo report:", remRep, err)
+	}
+	if err := p.CheckSources(); err == nil || !strings.Contains(err.Error(), "alpha-contracts") {
+		t.Fatal("RemoveRepo must preserve Alpha pending drift, got:", err)
+	}
+	// Restoring Alpha leaves the project completely healthy without Beta.
+	put(t, alphaSchema, `{"type":"record","name":"OrderPlacedV1"}`)
+	if err := p.CheckSources(); err != nil {
+		t.Fatal("expected clean state after restoring Alpha:", err)
+	}
 }

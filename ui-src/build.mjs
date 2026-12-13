@@ -123,6 +123,23 @@ const html = `<!doctype html>
     color: var(--color-text-primary, #f0fdfa);
   }
   .btn-primary:hover { background: rgba(45,212,191,.28); }
+  .btn-danger {
+    border-color: rgba(248,113,113,.55); background: rgba(239,68,68,.18);
+    color: var(--color-text-danger, #fca5a5);
+  }
+  .btn-danger:hover { background: rgba(239,68,68,.3); }
+  .repo-pill {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 1px 6px 1px 8px; border-radius: 999px;
+    font-size: 11px; font-weight: 600;
+    background: rgba(148,163,184,.14); color: var(--color-text-primary, #e2e8f0);
+    border: 1px solid rgba(148,163,184,.28);
+  }
+  .repo-x {
+    cursor: pointer; border: none; background: transparent; padding: 0 2px;
+    color: var(--color-text-secondary, #94a3b8); font-size: 13px; line-height: 1;
+  }
+  .repo-x:hover { color: var(--color-text-danger, #f87171); }
   .switcher {
     display: flex; flex-direction: column; gap: 8px;
     padding: 8px 10px; border-radius: 9px;

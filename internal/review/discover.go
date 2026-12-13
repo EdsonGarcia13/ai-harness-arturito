@@ -195,12 +195,117 @@ func AddRepo(ctx context.Context, profilePath string, in AddRepoInput) (AddRepoR
 		}
 	}
 
-	// Finding 2 fix: record initial sync state ONLY for the newly added repo.
-	// Never run profile-wide sync --accept here, so pending drift on existing
-	// checks or watches stays strictly pending until reviewed by the operator.
+	// Refresh sync state ONLY for the newly added repo.
 	if err := initSingleRepoSyncState(ctx, p.profilePath, cfg.Repos[len(cfg.Repos)-1]); err != nil {
 		return AddRepoReport{}, err
 	}
+	return rep, nil
+}
+
+type RemoveRepoReport struct {
+	Repo            string   `json:"repo"`
+	RemovedWatches  []string `json:"removed_watches,omitempty"`
+	TopologyUpdated bool     `json:"topology_updated"`
+}
+
+// RemoveRepo unregisters a repository and its own repo-scoped watches without
+// touching any other repository's checks, watches, or pending drift. Works even
+// if the repository directory was already deleted or moved on disk.
+func RemoveRepo(profilePath, repoName string) (RemoveRepoReport, error) {
+	p, err := OpenProject(profilePath)
+	if err != nil {
+		return RemoveRepoReport{}, err
+	}
+	defer p.Close()
+
+	target := strings.ToLower(strings.TrimSpace(repoName))
+	if target == "" {
+		return RemoveRepoReport{}, errors.New("repository name is required")
+	}
+
+	cfg, _, err := parseProfileFile(p.profilePath)
+	if err != nil {
+		return RemoveRepoReport{}, err
+	}
+
+	found := false
+	keptRepos := make([]RepoConfig, 0, len(cfg.Repos))
+	for _, r := range cfg.Repos {
+		if strings.EqualFold(strings.TrimSpace(r.Name), target) {
+			found = true
+			continue
+		}
+		keptRepos = append(keptRepos, r)
+	}
+	if !found {
+		return RemoveRepoReport{}, fmt.Errorf("repo %q is not registered in this profile", repoName)
+	}
+	cfg.Repos = keptRepos
+
+	// Remove ONLY watches explicitly bound to the removed repo; never alter other watches/checks.
+	var removedWatches []string
+	keptWatches := make([]SourceWatch, 0, len(cfg.Watches))
+	for _, w := range cfg.Watches {
+		if strings.EqualFold(strings.TrimSpace(w.Repo), target) {
+			removedWatches = append(removedWatches, w.Name)
+			continue
+		}
+		keptWatches = append(keptWatches, w)
+	}
+	cfg.Watches = keptWatches
+
+	if err := writeJSONFile(p.profilePath, cfg); err != nil {
+		return RemoveRepoReport{}, err
+	}
+
+	// Remove ONLY this repo's entry from .sync.json if present.
+	syncPath := syncStatePath(p.profilePath)
+	if _, err := os.Stat(syncPath); err == nil {
+		st := loadSyncState(p.profilePath)
+		if _, ok := st.Repos[target]; ok {
+			delete(st.Repos, target)
+			if err := writeJSONFile(syncPath, st); err != nil {
+				return RemoveRepoReport{}, err
+			}
+		}
+	}
+
+	rep := RemoveRepoReport{
+		Repo:           target,
+		RemovedWatches: removedWatches,
+	}
+
+	// Clean up references to the removed repo in topology.json without breaking topology validity.
+	if p.TopologyEnabled() {
+		if top, err := p.loadTopology(); err == nil {
+			referenced := map[string]bool{}
+			for _, s := range top.Services {
+				for _, e := range s.SyncCalls {
+					referenced[e.Target] = true
+				}
+			}
+			changed := false
+			for svcName, spec := range top.Services {
+				if !strings.EqualFold(strings.TrimSpace(spec.Repo), target) {
+					continue
+				}
+				if len(top.Services) > 1 && !referenced[svcName] {
+					delete(top.Services, svcName)
+				} else {
+					spec.Repo = ""
+					top.Services[svcName] = spec
+				}
+				changed = true
+			}
+			if changed {
+				if err := writeJSONFile(p.topologyPath, top); err != nil {
+					return RemoveRepoReport{}, err
+				}
+				rep.TopologyUpdated = true
+			}
+		}
+	}
+
 	return rep, nil
 }
 

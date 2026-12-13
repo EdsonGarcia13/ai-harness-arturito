@@ -241,7 +241,15 @@ glob schema watches, Kafka blast-radius tracing, and read-only MCP tools.`,
 	repoAddCmd.Flags().StringVar(&repoName, "name", "", "Optional short name for the repository (defaults to directory name)")
 	repoAddCmd.Flags().StringVar(&repoBranch, "branch", "", "Optional remote tracking branch (auto-detected if git repo)")
 	repoAddCmd.Flags().IntVar(&repoMaxAge, "max-age-hours", 0, "Optional sync TTL in hours (defaults to 72 when git branch detected)")
-	repoCmd.AddCommand(repoAddCmd)
+	repoRemoveCmd := &cobra.Command{Use: "remove NAME", Short: "Unregister a local repo and its own watches without altering other repos", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if vault != "" || profile == "" {
+				return fmt.Errorf("use --profile alone to select a project")
+			}
+			out, err := review.RemoveRepo(profile, args[0])
+			return write(cmd, out, err)
+		}}
+	repoCmd.AddCommand(repoAddCmd, repoRemoveCmd)
 
 	root.AddCommand(ask, index, recall, route, impact, initCmd, syncCmd, doctorCmd, ruleCmd, repoCmd)
 	root.AddCommand(&cobra.Command{
@@ -329,7 +337,7 @@ Quick start:
 				return write(cmd, out, err)
 			})
 		}}
-	for _, sub := range []*cobra.Command{ask, index, read, server, recall, route, impact, syncCmd, doctorCmd, ruleAddCmd, ruleRefreshCmd, repoAddCmd} {
+	for _, sub := range []*cobra.Command{ask, index, read, server, recall, route, impact, syncCmd, doctorCmd, ruleAddCmd, ruleRefreshCmd, repoAddCmd, repoRemoveCmd} {
 		sub.Flags().StringVar(&profile, "profile", "", "Trusted local project JSON outside the vault")
 	}
 	for _, sub := range []*cobra.Command{find, read, server, semantic} {
