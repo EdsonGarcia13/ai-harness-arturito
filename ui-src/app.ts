@@ -758,7 +758,7 @@ function renderRules(d: RouteOrRecallData): void {
   const modePill = d.mode ? pill(d.mode.toUpperCase(), d.mode === "preload" ? "ok" : d.mode === "skip" ? "muted" : "warn") : pill("RECALL", "info");
   const sub = d.reason ? `Route reason: ${d.reason}` : "SHA-256 verified project rules";
   const targetChips = d.topology_targets?.length
-    ? `<section class="sec"><div class="sec-title">Matched Topology Targets</div><div class="chips">${d.topology_targets
+    ? `<section class="sec"><div class="sec-title">Matched Topology Targets</div><div class="chip-group">${d.topology_targets
         .map((t) =>
           canCallServer
             ? `<button class="chip" data-impact="${esc(t)}" title="Trace blast radius">${esc(t)}</button>`

@@ -317,4 +317,50 @@ func TestGraphRulesVaultBridgeAndTopologyRouting(t *testing.T) {
 	if !foundStale || !strings.Contains(strings.Join(staleImp.Warnings, " | "), "payments.v1.idempotency") {
 		t.Fatalf("expected stale 1-hop neighbor rule & warning, got rules=%+v warnings=%v", staleImp.NeighborRules, staleImp.Warnings)
 	}
+
+	// 5. Audit regressions:
+	// (a) Unmatched domain rule in memory must NOT wipe fallback.TopologyTargets.
+	if _, err := AddRule(profilePath, AddRuleInput{
+		Key:    "orders.v1.refund",
+		Fact:   "Refunds require approval",
+		Source: "checkout.go",
+		Test:   "checkout_test.go",
+		Repo:   "mono",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	keepTop, err := p.Route(RouteInput{Task: "Update orders."})
+	if err != nil || keepTop.Mode != "mcp" || keepTop.Reason != "topology_match" || len(keepTop.TopologyTargets) != 1 || keepTop.TopologyTargets[0] != "orders" {
+		t.Fatalf("unmatched domain rule must not drop topology_targets, got %+v err=%v", keepTop, err)
+	}
+
+	// (b) Backtick-wrapped contract headings (common in Obsidian/Markdown) must match.
+	put(t, filepath.Join(dir, "vault", "Contracts.md"), "## `OrderPlaced.v1` — Backtick Contract\nPayload fields.\n")
+	btImp, err := p.Impact(ImpactInput{Target: "OrderPlaced.v1"})
+	if err != nil || len(btImp.Contracts) != 1 || btImp.Contracts[0].Entity != "OrderPlaced.v1" {
+		t.Fatalf("expected backtick-wrapped heading to match, got %+v err=%v", btImp.Contracts, err)
+	}
+
+	// (c) Long-lived Project hot-reloads newly added topology.json during Route().
+	p2Path := filepath.Join(dir, "hotreload.profile.json")
+	put(t, p2Path, `{"vault":"vault","model":"none","memory":"`+scope+`","repos":[{"name":"mono","path":"repo"}]}`)
+	p2, err := OpenProject(p2Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p2.Close()
+	before, err := p2.Route(RouteInput{Task: "Refactor checkout-api"})
+	if err != nil || len(before.TopologyTargets) != 0 {
+		t.Fatalf("expected no topology targets before profile update, got %+v err=%v", before, err)
+	}
+	put(t, p2Path, `{"vault":"vault","model":"none","memory":"`+scope+`","topology":"topology.json","repos":[{"name":"mono","path":"repo"}]}`)
+	// Advance mtime explicitly so fast filesystems observe the change immediately.
+	future := p2.profileModTime.Add(2e9)
+	if err := os.Chtimes(p2Path, future, future); err != nil {
+		t.Fatal(err)
+	}
+	after, err := p2.Route(RouteInput{Task: "Refactor checkout-api"})
+	if err != nil || len(after.TopologyTargets) != 1 || after.TopologyTargets[0] != "checkout-api" {
+		t.Fatalf("expected Route() to hot-reload newly configured topology, got %+v err=%v", after, err)
+	}
 }

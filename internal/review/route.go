@@ -143,6 +143,9 @@ func (p *Project) Route(in RouteInput) (RouteResult, error) {
 			return RouteResult{Mode: "skip", Reason: "explicit_skip"}, nil
 		}
 	}
+	if err := p.maybeReloadProfile(); err != nil {
+		return RouteResult{}, err
+	}
 	p.mu.RLock()
 	extraAliases := p.aliases
 	p.mu.RUnlock()
@@ -223,7 +226,7 @@ func (p *Project) Route(in RouteInput) (RouteResult, error) {
 			if len(parts) < 2 || !ws[parts[0]] {
 				continue
 			}
-			if !isGeneric {
+			if !isGeneric && len(topTargets) == 0 {
 				fallback = RouteResult{Mode: "mcp", Reason: "discovery"}
 			}
 			matched := false
@@ -240,7 +243,7 @@ func (p *Project) Route(in RouteInput) (RouteResult, error) {
 				continue
 			}
 			if isGeneric {
-				fallback = RouteResult{Mode: "mcp", Reason: "discovery"}
+				fallback = RouteResult{Mode: "mcp", Reason: "discovery", TopologyTargets: topTargets}
 			}
 		}
 		keyVer := versionOf(terms(key))

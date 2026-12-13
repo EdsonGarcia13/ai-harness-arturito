@@ -645,11 +645,16 @@ func (p *Project) resolveNeighborRules(top Topology, target string, spec Service
 	}
 	sort.Strings(orderedKeys)
 
-	var resolved []RuleRef
+	refs := make([]NeighborRuleRef, 0, len(orderedKeys))
 	if !p.MemoryEnabled() {
-		resolved = make([]RuleRef, 0, len(orderedKeys))
 		for _, k := range orderedKeys {
-			resolved = append(resolved, RuleRef{Key: k, State: "memory_disabled"})
+			owner := byKey[k]
+			refs = append(refs, NeighborRuleRef{
+				Service:  strings.Join(owner.services, ", "),
+				Relation: uniqueJoin(owner.relations, ", "),
+				Key:      k,
+				State:    "memory_disabled",
+			})
 		}
 	} else {
 		root, err := p.openMemory()
@@ -657,22 +662,35 @@ func (p *Project) resolveNeighborRules(top Topology, target string, spec Service
 			return nil, append(warnings, "approved memory unavailable while resolving 1-hop neighbor rules")
 		}
 		defer root.Close()
-		resolved = make([]RuleRef, 0, len(orderedKeys))
 		for _, k := range orderedKeys {
+			owner := byKey[k]
+			svcList := strings.Join(owner.services, ", ")
+			relList := uniqueJoin(owner.relations, ", ")
 			if !validKey(k) {
-				resolved = append(resolved, RuleRef{Key: k, State: "invalid_key"})
-				warnings = append(warnings, fmt.Sprintf("neighbor %q references invalid rule key %q", strings.Join(byKey[k].services, ","), k))
+				refs = append(refs, NeighborRuleRef{
+					Service:  svcList,
+					Relation: relList,
+					Key:      k,
+					State:    "invalid_key",
+				})
+				warnings = append(warnings, fmt.Sprintf("neighbor %q references invalid rule key %q", strings.Join(owner.services, ","), k))
 				continue
 			}
 			fact := p.checkedFact(root, k, false)
-			resolved = append(resolved, RuleRef{
-				Key:       fact.Key,
+			keyOut := fact.Key
+			if keyOut == "" {
+				keyOut = k
+			}
+			refs = append(refs, NeighborRuleRef{
+				Service:   svcList,
+				Relation:  relList,
+				Key:       keyOut,
 				State:     fact.State,
 				Fact:      fact.Fact,
 				Exception: fact.Exception,
 				NeedsTest: fact.NeedsTest,
 			})
-			svcLabel := strings.Join(byKey[k].services, ",")
+			svcLabel := strings.Join(owner.services, ",")
 			switch fact.State {
 			case "stale", "missing", "unverified":
 				warnings = append(warnings, fmt.Sprintf("1-hop neighbor %q rule %q is %s", svcLabel, k, fact.State))
@@ -683,19 +701,6 @@ func (p *Project) resolveNeighborRules(top Topology, target string, spec Service
 	}
 
 	// Keep output compact: prioritize non-reviewed rules if capping, preserving deterministic order.
-	refs := make([]NeighborRuleRef, 0, len(resolved))
-	for _, r := range resolved {
-		owner := byKey[r.Key]
-		refs = append(refs, NeighborRuleRef{
-			Service:   strings.Join(owner.services, ", "),
-			Relation:  uniqueJoin(owner.relations, ", "),
-			Key:       r.Key,
-			State:     r.State,
-			Fact:      r.Fact,
-			Exception: r.Exception,
-			NeedsTest: r.NeedsTest,
-		})
-	}
 	if len(refs) > maxNeighborRules {
 		sort.SliceStable(refs, func(i, j int) bool {
 			iWarn := refs[i].State != "reviewed"
@@ -777,22 +782,27 @@ func headingMatchesEntity(heading, entity string) (exact bool, ok bool) {
 	if h == "" || e == "" {
 		return false, false
 	}
-	if strings.EqualFold(h, e) {
+	// Strip inline code backticks common in Markdown contract headings (e.g. "## `OrderPlaced.v1` — Contract").
+	hNorm := foldSpanish(strings.TrimPrefix(h, "`"))
+	eNorm := foldSpanish(e)
+	if strings.TrimSuffix(hNorm, "`") == eNorm {
 		return true, true
 	}
-	if len(e) < 3 || len(h) <= len(e) {
+	if len(eNorm) < 3 || len(hNorm) <= len(eNorm) {
 		return false, false
 	}
-	if !strings.EqualFold(h[:len(e)], e) {
+	if !strings.HasPrefix(hNorm, eNorm) {
 		return false, false
 	}
-	next := h[len(e)]
-	switch next {
+	rest := strings.TrimPrefix(hNorm[len(eNorm):], "`")
+	if rest == "" {
+		return true, true
+	}
+	switch rest[0] {
 	case ' ', ':', '-', '/', '(', '[', '\t':
 		return false, true
 	}
 	// Handle em-dash / en-dash UTF-8 prefixes (e.g. "OrderPlaced.v1 — Contract").
-	rest := h[len(e):]
 	if strings.HasPrefix(rest, "—") || strings.HasPrefix(rest, "–") {
 		return false, true
 	}
