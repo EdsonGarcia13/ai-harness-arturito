@@ -271,7 +271,25 @@ func TestPluginDataMCPAppUI(t *testing.T) {
 		t.Fatal("arturito_dashboard failed:", dashRes, err)
 	}
 	b, _ := json.Marshal(dashRes.StructuredContent)
-	if !strings.Contains(string(b), `"kind":"dashboard"`) || !strings.Contains(string(b), `"healthy":true`) {
+	if !strings.Contains(string(b), `"kind":"dashboard"`) || !strings.Contains(string(b), `"healthy":true`) || !strings.Contains(string(b), `"can_switch":true`) {
 		t.Fatal("unexpected dashboard payload:", string(b))
+	}
+	// Create a new isolated project from the app-only tool and verify live switch.
+	createRes, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "arturito_app_create_project", Arguments: createProjectInput{Name: "orders-kafka", Semantic: false}})
+	if err != nil || createRes.IsError {
+		t.Fatal("arturito_app_create_project failed:", createRes, err)
+	}
+	cb, _ := json.Marshal(createRes.StructuredContent)
+	if !strings.Contains(string(cb), `"project_name":"orders-kafka"`) {
+		t.Fatal("expected live switch to orders-kafka:", string(cb))
+	}
+	// Switch back to default live without restarting MCP.
+	swRes, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "arturito_app_switch_profile", Arguments: switchProjectInput{Name: "default"}})
+	if err != nil || swRes.IsError {
+		t.Fatal("arturito_app_switch_profile failed:", swRes, err)
+	}
+	sb, _ := json.Marshal(swRes.StructuredContent)
+	if !strings.Contains(string(sb), `"project_name":"default"`) {
+		t.Fatal("expected live switch back to default:", string(sb))
 	}
 }

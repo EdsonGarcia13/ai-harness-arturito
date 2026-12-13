@@ -7,9 +7,13 @@ Bzz-click! This plugin bundles **Arturito** as a single toggleable unit in Antig
 - **4 Bilingual (EN/ES) Skills** — `arturito`, `sync-to-kafka`, `legacy-characterize`, and `lang-migration`.
 - **100% Read-Only MCP** — only local CLI commands (`harness init`, `rule add/refresh`, `sync --accept`) can write or approve digests.
 
-## Switching active project profiles
+## Switching or creating projects visually
 
-By default the plugin auto-initializes a starter profile inside `${PLUGIN_DATA}/default.profile.json`. To point the plugin at any isolated project profile (outside Git), either:
+Open the **Arturito** dashboard from the side pane (`+` menu) or left sidebar:
 
-1. Write the absolute path to your `.profile.json` into `${PLUGIN_DATA}/active-profile.txt` and refresh the MCP server, or
-2. Re-run `scripts/install-antigravity-plugin.ps1 -Profile C:\path\to\my-project.profile.json` (or `.sh`).
+1. See the active project pill right at the top (`PROJECT: <name>`).
+2. Switch between isolated projects live from the **Active Project** dropdown (zero MCP restart required).
+3. Click **`+ New Project`** to create a fresh isolated project workspace (Core pure-Go or Full Semantic with EmbeddingGemma 2) and automatically select it.
+4. Click **`Link Profile`** to add any existing external `.profile.json` file to your switcher.
+
+*(All project switching and creation controls are app-only UI tools hidden from the AI model — the model remains strictly read-only.)*

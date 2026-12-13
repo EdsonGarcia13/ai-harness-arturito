@@ -2,26 +2,60 @@ package review
 
 import (
 	"context"
+	"path/filepath"
 	"sort"
+	"strings"
 )
+
+type ProjectEntry struct {
+	Name    string `json:"name"`
+	Profile string `json:"profile"`
+	Active  bool   `json:"active"`
+	Model   string `json:"model,omitempty"`
+}
 
 // DashboardSnapshot supplies a compact, read-only health and topology overview
 // for the Arturito MCP App dashboard (inline, side pane, and sidebar views).
 type DashboardSnapshot struct {
-	Kind              string      `json:"kind"`
-	Profile           string      `json:"profile"`
-	Healthy           bool        `json:"healthy"`
-	ReviewedRules     int         `json:"reviewed_rules"`
-	ObservedRules     []string    `json:"observed_rules,omitempty"`
-	StaleRules        []string    `json:"stale_rules,omitempty"`
-	UnverifiedRules   []string    `json:"unverified_rules,omitempty"`
-	DriftedChecks     []CheckDiff `json:"drifted_checks,omitempty"`
-	DriftedWatches    []WatchDiff `json:"drifted_watches,omitempty"`
-	DuplicateHeadings []string    `json:"duplicate_headings,omitempty"`
-	TopologyIssues    []string    `json:"topology_issues,omitempty"`
-	Services          []string    `json:"services,omitempty"`
-	Events            []string    `json:"events,omitempty"`
-	Topics            []string    `json:"topics,omitempty"`
+	Kind              string         `json:"kind"`
+	ProjectName       string         `json:"project_name,omitempty"`
+	Profile           string         `json:"profile"`
+	Model             string         `json:"model,omitempty"`
+	Healthy           bool           `json:"healthy"`
+	CanSwitch         bool           `json:"can_switch,omitempty"`
+	Projects          []ProjectEntry `json:"projects,omitempty"`
+	ReviewedRules     int            `json:"reviewed_rules"`
+	ObservedRules     []string       `json:"observed_rules,omitempty"`
+	StaleRules        []string       `json:"stale_rules,omitempty"`
+	UnverifiedRules   []string       `json:"unverified_rules,omitempty"`
+	DriftedChecks     []CheckDiff    `json:"drifted_checks,omitempty"`
+	DriftedWatches    []WatchDiff    `json:"drifted_watches,omitempty"`
+	DuplicateHeadings []string       `json:"duplicate_headings,omitempty"`
+	TopologyIssues    []string       `json:"topology_issues,omitempty"`
+	Services          []string       `json:"services,omitempty"`
+	Events            []string       `json:"events,omitempty"`
+	Topics            []string       `json:"topics,omitempty"`
+}
+
+func (p *Project) ProjectName() string {
+	base := filepath.Base(p.profilePath)
+	base = strings.TrimSuffix(base, ".profile.json")
+	base = strings.TrimSuffix(base, ".json")
+	if base == "" {
+		return "project"
+	}
+	return base
+}
+
+func (p *Project) ProfilePath() string {
+	return p.profilePath
+}
+
+func (p *Project) ModelName() string {
+	if p.keywordsOnly {
+		return "none"
+	}
+	return "gemma2"
 }
 
 func (p *Project) Dashboard(ctx context.Context) (DashboardSnapshot, error) {
@@ -34,7 +68,9 @@ func (p *Project) Dashboard(ctx context.Context) (DashboardSnapshot, error) {
 	}
 	snap := DashboardSnapshot{
 		Kind:              "dashboard",
+		ProjectName:       p.ProjectName(),
 		Profile:           p.profilePath,
+		Model:             p.ModelName(),
 		Healthy:           doc.Healthy,
 		ReviewedRules:     doc.ReviewedRules,
 		ObservedRules:     doc.ObservedRules,

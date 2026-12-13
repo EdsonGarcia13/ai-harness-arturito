@@ -4,10 +4,21 @@ import {
   applyHostStyleVariables,
 } from "@modelcontextprotocol/ext-apps";
 
+type ProjectEntry = {
+  name: string;
+  profile: string;
+  active: boolean;
+  model?: string;
+};
+
 type DashboardData = {
   kind: "dashboard";
+  project_name?: string;
   profile: string;
+  model?: string;
   healthy: boolean;
+  can_switch?: boolean;
+  projects?: ProjectEntry[];
   reviewed_rules: number;
   observed_rules?: string[];
   stale_rules?: string[];
@@ -160,6 +171,8 @@ const root = document.getElementById("root")!;
 const app = new App({ name: "Arturito", version: "0.4.0" }, {});
 let lastDashboard: DashboardData | null = null;
 let canCallServer = false;
+let activePanel: "none" | "new" | "link" = "none";
+let panelError = "";
 
 function esc(s: unknown): string {
   return String(s ?? "")
@@ -208,7 +221,10 @@ function renderLoading(args: Record<string, unknown> | undefined): void {
 
 function renderDashboard(d: DashboardData): void {
   lastDashboard = d;
+  const projectLabel = d.project_name || "default";
+  const modelPill = d.model === "gemma2" ? pill("FULL · GEMMA2", "info") : pill("CORE · GO", "muted");
   const healthPill = d.healthy ? pill("HEALTHY", "ok") : pill("ATTENTION", "warn");
+  const badges = [pill("PROJECT: " + projectLabel, "ok"), modelPill, healthPill].join(" ");
   const refreshBtn = canCallServer ? `<button class="btn" id="btn-refresh">Refresh</button>` : "";
   const obsCount = d.observed_rules?.length ?? 0;
   const staleCount = (d.stale_rules?.length ?? 0) + (d.unverified_rules?.length ?? 0);
@@ -236,7 +252,51 @@ function renderDashboard(d: DashboardData): void {
       ? items.map((x) => `<button class="chip" data-impact="${esc(x)}" title="Trace ${esc(kind)}">${esc(x)}</button>`).join("")
       : `<span class="muted">None configured yet</span>`;
 
+  let switcherHtml = "";
+  if (d.can_switch && canCallServer) {
+    const options = (d.projects ?? [])
+      .map((p) => `<option value="${esc(p.name)}" ${p.active ? "selected" : ""}>${esc(p.name)}${p.active ? " (active)" : ""}</option>`)
+      .join("");
+    const newForm =
+      activePanel === "new"
+        ? `<div class="panel-box">
+            <div class="panel-row">
+              <input id="inp-proj-name" class="inp" type="text" placeholder="Project name (e.g. orders-kafka)" />
+              <label class="chk"><input id="chk-proj-sem" type="checkbox" /> Semantic (Gemma2)</label>
+              <button class="btn btn-primary" id="btn-create-go">Create &amp; Select</button>
+              <button class="btn" id="btn-panel-cancel">Cancel</button>
+            </div>
+            ${panelError ? `<div class="err-inline">${esc(panelError)}</div>` : ""}
+          </div>`
+        : "";
+    const linkForm =
+      activePanel === "link"
+        ? `<div class="panel-box">
+            <div class="panel-row">
+              <input id="inp-link-name" class="inp inp-sm" type="text" placeholder="Short name (optional)" />
+              <input id="inp-link-path" class="inp" type="text" placeholder="Full path to existing .profile.json" />
+              <button class="btn btn-primary" id="btn-link-go">Link &amp; Select</button>
+              <button class="btn" id="btn-panel-cancel">Cancel</button>
+            </div>
+            ${panelError ? `<div class="err-inline">${esc(panelError)}</div>` : ""}
+          </div>`
+        : "";
+    switcherHtml = `
+      <section class="switcher">
+        <div class="switcher-bar">
+          <label class="switcher-lbl" for="sel-project">Active Project</label>
+          <select id="sel-project" class="sel">${options}</select>
+          <button class="btn btn-primary" id="btn-new-proj">+ New Project</button>
+          <button class="btn" id="btn-link-proj">Link Profile</button>
+        </div>
+        ${newForm}
+        ${linkForm}
+      </section>
+    `;
+  }
+
   const body = `
+    ${switcherHtml}
     <div class="stats">
       <div class="stat"><div class="stat-val">${d.reviewed_rules}</div><div class="stat-lbl">Reviewed Rules</div></div>
       <div class="stat"><div class="stat-val ${obsCount ? "txt-warn" : ""}">${obsCount}</div><div class="stat-lbl">Observed (Needs Test)</div></div>
@@ -258,10 +318,91 @@ function renderDashboard(d: DashboardData): void {
     </section>
   `;
 
-  renderShell("Arturito", d.profile || "Local Plugin Workspace", healthPill, body, refreshBtn);
+  renderShell("Arturito", d.profile || "Local Plugin Workspace", badges, body, refreshBtn);
 
   document.getElementById("btn-refresh")?.addEventListener("click", async () => {
     await refreshDashboard();
+  });
+  document.getElementById("sel-project")?.addEventListener("change", async (e) => {
+    const name = (e.target as HTMLSelectElement).value;
+    if (!name) return;
+    panelError = "";
+    activePanel = "none";
+    renderLoading({ target: `switching to ${name}` });
+    try {
+      const res = await app.callServerTool({ name: "arturito_app_switch_profile", arguments: { name } });
+      if (res.isError) {
+        panelError = extractToolError(res);
+        renderDashboard(d);
+        return;
+      }
+      renderPayload(res.structuredContent);
+    } catch (err) {
+      renderError(String(err));
+    }
+  });
+  document.getElementById("btn-new-proj")?.addEventListener("click", () => {
+    panelError = "";
+    activePanel = activePanel === "new" ? "none" : "new";
+    renderDashboard(d);
+    document.getElementById("inp-proj-name")?.focus();
+  });
+  document.getElementById("btn-link-proj")?.addEventListener("click", () => {
+    panelError = "";
+    activePanel = activePanel === "link" ? "none" : "link";
+    renderDashboard(d);
+    document.getElementById("inp-link-path")?.focus();
+  });
+  document.getElementById("btn-panel-cancel")?.addEventListener("click", () => {
+    panelError = "";
+    activePanel = "none";
+    renderDashboard(d);
+  });
+  document.getElementById("btn-create-go")?.addEventListener("click", async () => {
+    const name = (document.getElementById("inp-proj-name") as HTMLInputElement | null)?.value?.trim() || "";
+    const semantic = Boolean((document.getElementById("chk-proj-sem") as HTMLInputElement | null)?.checked);
+    if (!name) {
+      panelError = "Enter a project name (e.g. orders-kafka).";
+      renderDashboard(d);
+      return;
+    }
+    try {
+      const res = await app.callServerTool({ name: "arturito_app_create_project", arguments: { name, semantic } });
+      if (res.isError) {
+        panelError = extractToolError(res);
+        renderDashboard(d);
+        return;
+      }
+      panelError = "";
+      activePanel = "none";
+      renderPayload(res.structuredContent);
+    } catch (err) {
+      panelError = String(err);
+      renderDashboard(d);
+    }
+  });
+  document.getElementById("btn-link-go")?.addEventListener("click", async () => {
+    const name = (document.getElementById("inp-link-name") as HTMLInputElement | null)?.value?.trim() || "";
+    const profile = (document.getElementById("inp-link-path") as HTMLInputElement | null)?.value?.trim() || "";
+    if (!profile) {
+      panelError = "Paste the full path to an existing .profile.json file.";
+      renderDashboard(d);
+      return;
+    }
+    try {
+      const res = await app.callServerTool({ name: "arturito_app_link_profile", arguments: { name, profile } });
+      if (res.isError) {
+        panelError = extractToolError(res);
+        renderDashboard(d);
+        return;
+      }
+      panelError = "";
+      activePanel = "none";
+      renderPayload(res.structuredContent);
+    } catch (err) {
+      panelError = String(err);
+      renderDashboard(d);
+    }
   });
   if (canCallServer) {
     root.querySelectorAll<HTMLButtonElement>("[data-impact]").forEach((btn) => {
@@ -280,6 +421,13 @@ function renderDashboard(d: DashboardData): void {
       });
     });
   }
+}
+
+function extractToolError(res: { content?: Array<{ type: string; text?: string }> }): string {
+  return (res.content ?? [])
+    .map((c) => (c.type === "text" ? c.text ?? "" : ""))
+    .join(" ")
+    .trim() || "Action failed";
 }
 
 function renderImpact(d: ImpactData): void {

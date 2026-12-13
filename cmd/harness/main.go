@@ -266,16 +266,12 @@ Quick start:
 	server := &cobra.Command{Use: "mcp", Short: "Serve read-only MCP tools over stdin/stdout", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if strings.TrimSpace(pluginData) != "" {
-				resolved, err := resolvePluginProfile(pluginData)
+				host, err := openPluginHost(pluginData)
 				if err != nil {
 					return err
 				}
-				p, err := review.OpenProject(resolved)
-				if err != nil {
-					return err
-				}
-				defer p.Close()
-				return serveProject(cmd.Context(), p, true)
+				defer host.Close()
+				return servePluginHost(cmd.Context(), host)
 			}
 			if cmd.Flags().Changed("profile") {
 				return withProject(func(p *review.Project) error { return serveProject(cmd.Context(), p, mcpUI) })

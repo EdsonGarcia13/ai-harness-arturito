@@ -60,12 +60,12 @@ func loadCardHTML() string {
 
 type dashboardInput struct{}
 
-func registerUIApp(server *mcp.Server, p *review.Project) {
+func registerUIResource(server *mcp.Server) {
 	server.AddResource(&mcp.Resource{
 		URI:         arturitoAppURI,
 		Name:        "Arturito Card UI",
 		Title:       "Arturito Plug-In Bot UI",
-		Description: "Interactive status, verified rule, and Kafka blast-radius card for Arturito.",
+		Description: "Interactive project switcher, status, verified rule, and Kafka blast-radius card for Arturito.",
 		MIMEType:    arturitoAppMIME,
 		Meta: mcp.Meta{
 			"ui": map[string]any{
@@ -83,7 +83,10 @@ func registerUIApp(server *mcp.Server, p *review.Project) {
 			},
 		}, nil
 	})
+}
 
+func registerUIApp(server *mcp.Server, p *review.Project) {
+	registerUIResource(server)
 	closed := false
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "arturito_dashboard",
@@ -95,8 +98,6 @@ func registerUIApp(server *mcp.Server, p *review.Project) {
 		out, err := p.Dashboard(ctx)
 		return nil, out, err
 	})
-
-	// App-only tools (hidden from the LLM to keep model token usage at zero).
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "arturito_app_status",
 		Description: "App-only live refresh for the Arturito dashboard.",
@@ -106,7 +107,6 @@ func registerUIApp(server *mcp.Server, p *review.Project) {
 		out, err := p.Dashboard(ctx)
 		return nil, out, err
 	})
-
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "arturito_app_impact",
 		Description: "App-only interactive blast-radius lookup for the Arturito dashboard.",
@@ -114,6 +114,68 @@ func registerUIApp(server *mcp.Server, p *review.Project) {
 		Meta:        arturitoAppOnlyMeta(),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in review.ImpactInput) (*mcp.CallToolResult, review.ImpactResult, error) {
 		out, err := p.Impact(in)
+		return nil, out, err
+	})
+}
+
+func registerPluginUIApp(server *mcp.Server, host *pluginHost) {
+	registerUIResource(server)
+	closed := false
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "arturito_dashboard",
+		Title:       "Arturito",
+		Description: "Open Arturito's interactive project switcher, health diagnostics, drift guardrails, and distributed Kafka topology dashboard.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+		Meta:        arturitoPaneMeta(),
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ dashboardInput) (*mcp.CallToolResult, review.DashboardSnapshot, error) {
+		out, err := host.Dashboard(ctx)
+		return nil, out, err
+	})
+
+	// App-only tools (hidden from the LLM — human-driven UI controls only, zero model tokens).
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "arturito_app_status",
+		Description: "App-only live refresh for the Arturito dashboard.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+		Meta:        arturitoAppOnlyMeta(),
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ dashboardInput) (*mcp.CallToolResult, review.DashboardSnapshot, error) {
+		out, err := host.Dashboard(ctx)
+		return nil, out, err
+	})
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "arturito_app_impact",
+		Description: "App-only interactive blast-radius lookup for the active project.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+		Meta:        arturitoAppOnlyMeta(),
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in review.ImpactInput) (*mcp.CallToolResult, review.ImpactResult, error) {
+		out, err := host.Current().Impact(in)
+		return nil, out, err
+	})
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "arturito_app_switch_profile",
+		Description: "App-only live project switcher driven by the human operator in the Arturito UI.",
+		Annotations: &mcp.ToolAnnotations{OpenWorldHint: &closed},
+		Meta:        arturitoAppOnlyMeta(),
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in switchProjectInput) (*mcp.CallToolResult, review.DashboardSnapshot, error) {
+		out, err := host.SwitchProject(ctx, in)
+		return nil, out, err
+	})
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "arturito_app_create_project",
+		Description: "App-only project creator driven by the human operator in the Arturito UI.",
+		Annotations: &mcp.ToolAnnotations{OpenWorldHint: &closed},
+		Meta:        arturitoAppOnlyMeta(),
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in createProjectInput) (*mcp.CallToolResult, review.DashboardSnapshot, error) {
+		out, err := host.CreateProject(ctx, in)
+		return nil, out, err
+	})
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "arturito_app_link_profile",
+		Description: "App-only external profile linker driven by the human operator in the Arturito UI.",
+		Annotations: &mcp.ToolAnnotations{OpenWorldHint: &closed},
+		Meta:        arturitoAppOnlyMeta(),
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in linkProfileInput) (*mcp.CallToolResult, review.DashboardSnapshot, error) {
+		out, err := host.LinkProfile(ctx, in)
 		return nil, out, err
 	})
 }
@@ -132,7 +194,9 @@ func resolvePluginProfile(pluginData string) (string, error) {
 	activePtr := filepath.Join(absDir, "active-profile.txt")
 	if raw, err := os.ReadFile(activePtr); err == nil {
 		if target := strings.TrimSpace(string(raw)); target != "" {
-			return target, nil
+			if _, err := os.Stat(target); err == nil {
+				return target, nil
+			}
 		}
 	}
 	defaultProfile := filepath.Join(absDir, "default.profile.json")
