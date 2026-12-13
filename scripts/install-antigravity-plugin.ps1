@@ -40,8 +40,9 @@ foreach ($skill in @("arturito", "sync-to-kafka", "legacy-characterize", "lang-m
     Copy-Item $src $dst -Recurse -Force
 }
 
+$exePath = (Resolve-Path (Join-Path $binDir "harness.exe")).Path
 $serverEntry = [ordered]@{
-    command = '${PLUGIN_ROOT}/bin/harness.exe'
+    command = $exePath
     args    = @('mcp', '--plugin-data', '${PLUGIN_DATA}')
 }
 if ($Profile) {

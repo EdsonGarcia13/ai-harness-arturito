@@ -24,12 +24,13 @@ for skill in arturito sync-to-kafka legacy-characterize lang-migration; do
   cp -R "$REPO_ROOT/.agents/skills/$skill" "$PLUGIN_ROOT/skills/$skill"
 done
 
+ABS_PLUGIN_ROOT="$(cd "$PLUGIN_ROOT" && pwd)"
 if [[ -n "$PROFILE_PATH" ]]; then
   cat > "$PLUGIN_ROOT/mcp_config.json" <<EOF
 {
   "mcpServers": {
     "arturito": {
-      "command": "\${PLUGIN_ROOT}/bin/harness",
+      "command": "$ABS_PLUGIN_ROOT/bin/harness",
       "args": ["mcp", "--plugin-data", "\${PLUGIN_DATA}"],
       "env": {
         "ARTURITO_PROFILE": "$PROFILE_PATH"
@@ -39,12 +40,12 @@ if [[ -n "$PROFILE_PATH" ]]; then
 }
 EOF
 else
-  cat > "$PLUGIN_ROOT/mcp_config.json" <<'EOF'
+  cat > "$PLUGIN_ROOT/mcp_config.json" <<EOF
 {
   "mcpServers": {
     "arturito": {
-      "command": "${PLUGIN_ROOT}/bin/harness",
-      "args": ["mcp", "--plugin-data", "${PLUGIN_DATA}"]
+      "command": "$ABS_PLUGIN_ROOT/bin/harness",
+      "args": ["mcp", "--plugin-data", "\${PLUGIN_DATA}"]
     }
   }
 }
