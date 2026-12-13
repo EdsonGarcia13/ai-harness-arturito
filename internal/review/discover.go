@@ -235,6 +235,7 @@ type repoDiscovery struct {
 func discoverRepoArtifacts(repoRoot string) repoDiscovery {
 	var out repoDiscovery
 	patternSet := map[string]bool{}
+	restPatterns := map[string]bool{}
 	topicSet := map[string]bool{}
 	eventSet := map[string]bool{}
 	langCounts := map[string]int{}
@@ -270,7 +271,7 @@ func discoverRepoArtifacts(repoRoot string) repoDiscovery {
 		lowerRel := strings.ToLower(relSlash)
 		ext := strings.ToLower(filepath.Ext(name))
 
-		// Language detection from manifests and source extensions.
+		// Language / stack detection from manifests and source extensions.
 		switch lowerName {
 		case "go.mod":
 			langCounts["go"] += 20
@@ -286,6 +287,14 @@ func discoverRepoArtifacts(repoRoot string) repoDiscovery {
 			langCounts["rust"] += 20
 		case "composer.json":
 			langCounts["php"] += 20
+		case "liquibase.properties", "db.changelog-master.xml", "db.changelog-master.yaml", "db.changelog-master.yml", "db.changelog-master.json":
+			langCounts["liquibase"] += 25
+		case "flyway.conf", "flyway.toml":
+			langCounts["sql"] += 25
+		case "schema.prisma":
+			langCounts["prisma"] += 25
+		case "migrate-mongo-config.js", "migrate-mongo-config.cjs", "migrate-mongo-config.ts":
+			langCounts["mongodb"] += 25
 		}
 		switch ext {
 		case ".go":
@@ -304,9 +313,11 @@ func discoverRepoArtifacts(repoRoot string) repoDiscovery {
 			langCounts["csharp"]++
 		case ".csproj":
 			langCounts["csharp"] += 20
+		case ".sql":
+			langCounts["sql"]++
 		}
 
-		// Contract / schema / Kafka pattern detection.
+		// Contract / schema / Kafka / DB migration pattern detection.
 		isSchema := false
 		switch ext {
 		case ".avsc":
@@ -314,6 +325,9 @@ func discoverRepoArtifacts(repoRoot string) repoDiscovery {
 			isSchema = true
 		case ".proto":
 			patternSet["**/*.proto"] = true
+			isSchema = true
+		case ".prisma":
+			patternSet["**/*.prisma"] = true
 			isSchema = true
 		}
 		if strings.Contains(lowerName, "asyncapi") && (ext == ".yaml" || ext == ".yml" || ext == ".json") {
@@ -327,13 +341,41 @@ func discoverRepoArtifacts(repoRoot string) repoDiscovery {
 			}
 			isSchema = true
 		}
+		// Liquibase changelogs (SQL & MongoDB) and Flyway / SQL / NoSQL database migrations.
+		if strings.Contains(lowerName, "changelog") && (ext == ".xml" || ext == ".yaml" || ext == ".yml" || ext == ".json" || ext == ".sql") {
+			patternSet["**/*changelog*"] = true
+			langCounts["liquibase"] += 5
+			isSchema = true
+		}
+		if ext == ".sql" && (strings.Contains("/"+lowerRel, "/migrations/") || strings.Contains("/"+lowerRel, "/migration/") ||
+			strings.Contains("/"+lowerRel, "/liquibase/") || strings.Contains("/"+lowerRel, "/flyway/") ||
+			strings.Contains("/"+lowerRel, "/db/") || strings.Contains("/"+lowerRel, "/ddl/") || strings.Contains("/"+lowerRel, "/sql/")) {
+			patternSet["**/*.sql"] = true
+			isSchema = true
+		}
+		if (ext == ".js" || ext == ".ts" || ext == ".json" || ext == ".xml" || ext == ".yaml" || ext == ".yml") &&
+			(strings.Contains("/"+lowerRel, "/mongodb/") || strings.Contains("/"+lowerRel, "/mongo/") ||
+				strings.Contains("/"+lowerRel, "/mongock/") || strings.Contains("/"+lowerRel, "/collections/")) {
+			langCounts["mongodb"] += 5
+			isSchema = true
+		}
 		if isSchema && len(out.schemas) < 20 {
 			out.schemas = append(out.schemas, relSlash)
 		}
 
-		for _, dirHint := range []string{"kafka", "events", "schemas", "contracts", "consumers", "producers", "outbox"} {
+		for _, dirHint := range []string{
+			"kafka", "events", "schemas", "contracts", "consumers", "producers", "outbox",
+			"liquibase", "changelogs", "changelog", "flyway", "migrations", "mongock", "mongodb", "mongo", "collections",
+		} {
 			if strings.Contains("/"+lowerRel, "/"+dirHint+"/") {
 				patternSet["**/"+dirHint+"/**/*"] = true
+			}
+		}
+
+		// Track REST boundary folders as fallback when no explicit schema/contract/migration files exist.
+		for _, restHint := range []string{"controllers", "routes", "handlers"} {
+			if strings.Contains("/"+lowerRel, "/"+restHint+"/") {
+				restPatterns["**/"+restHint+"/**/*"] = true
 			}
 		}
 
@@ -371,6 +413,14 @@ func discoverRepoArtifacts(repoRoot string) repoDiscovery {
 		}
 	}
 	out.language = bestLang
+
+	// If no explicit contract/schema/Kafka/DB migration patterns were found,
+	// fall back to REST boundary folders (controllers/routes/handlers) when present.
+	if len(patternSet) == 0 {
+		for pat := range restPatterns {
+			patternSet[pat] = true
+		}
+	}
 
 	for pat := range patternSet {
 		out.watchPatterns = append(out.watchPatterns, pat)
