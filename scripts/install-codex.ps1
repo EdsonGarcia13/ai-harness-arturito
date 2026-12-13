@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Build Arturito and install its 4 bilingual skills for Codex App, then print the config.toml MCP block.
+  Build Arturito and install its 5 bilingual skills for Codex App, then print the config.toml MCP block.
   Pass -Full to also install EmbeddingGemma 2 + Python deps and include env vars in the config snippet.
 .EXAMPLE
   .\scripts\install-codex.ps1 -Full -Profile "C:\work\my-project-harness\my-project.profile.json"
@@ -39,7 +39,7 @@ try {
     Pop-Location
 }
 
-foreach ($skill in @("arturito", "sync-to-kafka", "legacy-characterize", "lang-migration")) {
+foreach ($skill in @("arturito", "code-review", "sync-to-kafka", "legacy-characterize", "lang-migration")) {
     $src = Join-Path $repoRoot ".agents\skills\$skill"
     $dst = Join-Path $codexSkills $skill
     if (Test-Path $dst) { Remove-Item -Recurse -Force $dst }
@@ -51,7 +51,7 @@ $escapedBin = $binPath.Replace("\", "\\")
 $escapedProf = $profileDisplay.Replace("\", "\\")
 
 Write-Host ""
-Write-Host "Bzz-click! Installed Arturito binary + 4 bilingual skills into $codexSkills" -ForegroundColor Green
+Write-Host "Bzz-click! Installed Arturito binary + 5 bilingual skills into $codexSkills" -ForegroundColor Green
 Write-Host "Add this block to ~/.codex/config.toml when you want MCP enabled (or comment it out to pause):"
 Write-Host ""
 Write-Host "[mcp_servers.arturito]"

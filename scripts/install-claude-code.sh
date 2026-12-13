@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build Arturito and install its 4 bilingual skills for Claude Code, plus register (or print) the MCP server.
+# Build Arturito and install its 5 bilingual skills for Claude Code, plus register (or print) the MCP server.
 # Usage:
 #   ./scripts/install-claude-code.sh --full --profile /abs/path/to/my-project.profile.json
 #   ./scripts/install-claude-code.sh --full --profile /abs/path/to/my-project.profile.json --register-mcp
@@ -39,7 +39,7 @@ mkdir -p "$INSTALL_ROOT/bin" "$CLAUDE_SKILLS"
 echo "[Arturito] Building harness into $INSTALL_ROOT/bin/harness ..."
 (cd "$REPO_ROOT" && go build -o "$INSTALL_ROOT/bin/harness" ./cmd/harness)
 
-for skill in arturito sync-to-kafka legacy-characterize lang-migration; do
+for skill in arturito code-review sync-to-kafka legacy-characterize lang-migration; do
   rm -rf "$CLAUDE_SKILLS/$skill"
   cp -R "$REPO_ROOT/.agents/skills/$skill" "$CLAUDE_SKILLS/$skill"
 done
@@ -60,7 +60,7 @@ if [[ "$REGISTER_MCP" -eq 1 ]]; then
 fi
 
 echo ""
-echo "Bzz-click! Installed Arturito binary + 4 bilingual skills into $CLAUDE_SKILLS"
+echo "Bzz-click! Installed Arturito binary + 5 bilingual skills into $CLAUDE_SKILLS"
 if [[ "$REGISTER_MCP" -eq 0 ]]; then
   echo "Register the MCP server in Claude Code (toggle or inspect anytime with /mcp):"
   printf '  claude'

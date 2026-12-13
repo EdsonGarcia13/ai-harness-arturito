@@ -207,7 +207,7 @@ Then initialize your project with `--semantic` (sets `"model": "gemma2"` and `"c
 Every installer supports **Core mode** (pure Go) or **Full mode** (`-Full` / `--full` — automatically runs `setup-semantic`, downloads & SHA-256-verifies EmbeddingGemma 2, installs Python packages, and wires `ARTURITO_PYTHON` + `ARTURITO_MODEL_DIR` into the MCP config).
 
 #### Antigravity (Plugin with Live On/Off Toggle + Interactive Mascot Dashboard)
-Bundles all 4 bilingual skills + read-only MCP + inline mascot cards + side-pane/sidebar project switcher (`+ New Project`, `+ Add Repo`, `Link Profile`):
+Bundles all 5 bilingual skills + read-only MCP + inline mascot cards + side-pane/sidebar project switcher (`+ New Project`, `+ Add Repo`, `Link Profile`):
 ```powershell
 # Windows (PowerShell) — Full install (Go + EmbeddingGemma 2 + SQLite cache + Plugin UI)
 .\scripts\install-antigravity-plugin.ps1 -Full
@@ -220,8 +220,8 @@ chmod +x ./scripts/setup-semantic.sh ./scripts/install-antigravity-plugin.sh
 ./scripts/install-antigravity-plugin.sh --full
 ```
 
-#### Codex App (Binary + 4 Bilingual Skills + `config.toml` MCP Block)
-Installs `harness` and all 4 skills into `~/.codex/skills/` and prints the ready-to-paste `~/.codex/config.toml` block (including `[mcp_servers.arturito.env]` in Full mode):
+#### Codex App (Binary + 5 Bilingual Skills + `config.toml` MCP Block)
+Installs `harness` and all 5 skills into `~/.codex/skills/` and prints the ready-to-paste `~/.codex/config.toml` block (including `[mcp_servers.arturito.env]` in Full mode):
 ```powershell
 # Windows (PowerShell) — Full install
 .\scripts\install-codex.ps1 -Full -Profile "C:\path\to\my-project.profile.json"
@@ -232,8 +232,8 @@ chmod +x ./scripts/setup-semantic.sh ./scripts/install-codex.sh
 ./scripts/install-codex.sh --full --profile /abs/path/to/my-project.profile.json
 ```
 
-#### Claude Code (Binary + 4 Bilingual Skills + `claude mcp add`)
-Installs `harness` and all 4 skills into `~/.claude/skills/` and registers (with `-RegisterMcp` / `--register-mcp`) or prints the `claude mcp add --scope user arturito ...` command (inspect/toggle anytime with `/mcp`):
+#### Claude Code (Binary + 5 Bilingual Skills + `claude mcp add`)
+Installs `harness` and all 5 skills into `~/.claude/skills/` and registers (with `-RegisterMcp` / `--register-mcp`) or prints the `claude mcp add --scope user arturito ...` command (inspect/toggle anytime with `/mcp`):
 ```powershell
 # Windows (PowerShell) — Full install & register MCP
 .\scripts\install-claude-code.ps1 -Full -Profile "C:\path\to\my-project.profile.json" -RegisterMcp
@@ -359,6 +359,7 @@ Drop `.agents/skills/` into Antigravity, Codex, or compatible agents so you neve
 | Skill | Use When... |
 | --- | --- |
 | **[`arturito`](.agents/skills/arturito/SKILL.md)** | Retrieving project rules, tracing `trace_impact`, enforcing drift checks, and proposing rule approvals |
+| **[`code-review`](.agents/skills/code-review/SKILL.md)** | Adversarial code review & verification: hunting logic/security/contract bugs, verifying edge-case tests, and running full checks before merging |
 | **[`sync-to-kafka`](.agents/skills/sync-to-kafka/SKILL.md)** | Migrating sync HTTP/gRPC/DB calls to Kafka (Outbox, schema evolution, partition keys, idempotency, DLQ, phased cutover) |
 | **[`legacy-characterize`](.agents/skills/legacy-characterize/SKILL.md)** | Onboarding onto fragile legacy code, pinning hidden invariants with characterization tests before refactoring |
 | **[`lang-migration`](.agents/skills/lang-migration/SKILL.md)** | Porting services across languages with numeric/wire/error parity, golden fixtures, and strangler-fig rollout |

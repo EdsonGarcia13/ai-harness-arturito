@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build Arturito and install its 4 bilingual skills for Codex App, then print the config.toml MCP block.
+# Build Arturito and install its 5 bilingual skills for Codex App, then print the config.toml MCP block.
 # Usage:
 #   ./scripts/install-codex.sh
 #   ./scripts/install-codex.sh --full --profile /abs/path/to/my-project.profile.json
@@ -37,14 +37,14 @@ mkdir -p "$INSTALL_ROOT/bin" "$CODEX_SKILLS"
 echo "[Arturito] Building harness into $INSTALL_ROOT/bin/harness ..."
 (cd "$REPO_ROOT" && go build -o "$INSTALL_ROOT/bin/harness" ./cmd/harness)
 
-for skill in arturito sync-to-kafka legacy-characterize lang-migration; do
+for skill in arturito code-review sync-to-kafka legacy-characterize lang-migration; do
   rm -rf "$CODEX_SKILLS/$skill"
   cp -R "$REPO_ROOT/.agents/skills/$skill" "$CODEX_SKILLS/$skill"
 done
 
 cat <<EOF
 
-Bzz-click! Installed Arturito binary + 4 bilingual skills into $CODEX_SKILLS
+Bzz-click! Installed Arturito binary + 5 bilingual skills into $CODEX_SKILLS
 Add this block to ~/.codex/config.toml when you want MCP enabled (or comment it out to pause):
 
 [mcp_servers.arturito]

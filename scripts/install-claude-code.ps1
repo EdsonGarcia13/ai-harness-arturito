@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Build Arturito and install its 4 bilingual skills for Claude Code, plus register (or print) the MCP server.
+  Build Arturito and install its 5 bilingual skills for Claude Code, plus register (or print) the MCP server.
   Pass -Full to also install EmbeddingGemma 2 + Python deps and pass ARTURITO_PYTHON / ARTURITO_MODEL_DIR.
 .EXAMPLE
   .\scripts\install-claude-code.ps1 -Full -Profile "C:\work\my-project-harness\my-project.profile.json"
@@ -41,7 +41,7 @@ try {
     Pop-Location
 }
 
-foreach ($skill in @("arturito", "sync-to-kafka", "legacy-characterize", "lang-migration")) {
+foreach ($skill in @("arturito", "code-review", "sync-to-kafka", "legacy-characterize", "lang-migration")) {
     $src = Join-Path $repoRoot ".agents\skills\$skill"
     $dst = Join-Path $claudeSkills $skill
     if (Test-Path $dst) { Remove-Item -Recurse -Force $dst }
@@ -66,7 +66,7 @@ if ($RegisterMcp) {
 }
 
 Write-Host ""
-Write-Host "Bzz-click! Installed Arturito binary + 4 bilingual skills into $claudeSkills" -ForegroundColor Green
+Write-Host "Bzz-click! Installed Arturito binary + 5 bilingual skills into $claudeSkills" -ForegroundColor Green
 if (-not $RegisterMcp) {
     Write-Host "Register the MCP server in Claude Code (toggle or inspect anytime with /mcp):"
     Write-Host ""
