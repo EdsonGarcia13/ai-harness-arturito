@@ -202,31 +202,50 @@ Then initialize your project with `--semantic` (sets `"model": "gemma2"` and `"c
 
 </details>
 
-### 3. Install as an Antigravity Plugin (On/Off Toggle + Interactive Mascot UI) or in Codex App
+### 3. Install Full or Core into Antigravity, Codex App, or Claude Code
 
-**Antigravity Plugin** (bundles all 4 bilingual skills + read-only MCP + inline Arturito mascot cards + side-pane/sidebar dashboard, toggleable On/Off live from Customizations):
+Every installer supports **Core mode** (pure Go) or **Full mode** (`-Full` / `--full` — automatically runs `setup-semantic`, downloads & SHA-256-verifies EmbeddingGemma 2, installs Python packages, and wires `ARTURITO_PYTHON` + `ARTURITO_MODEL_DIR` into the MCP config).
+
+#### Antigravity (Plugin with Live On/Off Toggle + Interactive Mascot Dashboard)
+Bundles all 4 bilingual skills + read-only MCP + inline mascot cards + side-pane/sidebar project switcher (`+ New Project`, `+ Add Repo`, `Link Profile`):
 ```powershell
-# Windows (PowerShell)
+# Windows (PowerShell) — Full install (Go + EmbeddingGemma 2 + SQLite cache + Plugin UI)
+.\scripts\install-antigravity-plugin.ps1 -Full
+# Core install (pure Go only):
 .\scripts\install-antigravity-plugin.ps1
-# Or bind directly to an existing project profile:
-.\scripts\install-antigravity-plugin.ps1 -Profile "C:\path\to\my-project.profile.json"
 ```
 ```sh
-# macOS / Linux
-chmod +x ./scripts/install-antigravity-plugin.sh
-./scripts/install-antigravity-plugin.sh
+# macOS / Linux — Full install
+chmod +x ./scripts/setup-semantic.sh ./scripts/install-antigravity-plugin.sh
+./scripts/install-antigravity-plugin.sh --full
 ```
 
-**Codex App** (installs the binary + all 4 bilingual skills into `~/.codex/skills/` and prints the optional `~/.codex/config.toml` MCP block):
+#### Codex App (Binary + 4 Bilingual Skills + `config.toml` MCP Block)
+Installs `harness` and all 4 skills into `~/.codex/skills/` and prints the ready-to-paste `~/.codex/config.toml` block (including `[mcp_servers.arturito.env]` in Full mode):
 ```powershell
-# Windows (PowerShell)
-.\scripts\install-codex.ps1 -Profile "C:\path\to\my-project.profile.json"
+# Windows (PowerShell) — Full install
+.\scripts\install-codex.ps1 -Full -Profile "C:\path\to\my-project.profile.json"
 ```
 ```sh
-# macOS / Linux
-chmod +x ./scripts/install-codex.sh
-./scripts/install-codex.sh /abs/path/to/my-project.profile.json
+# macOS / Linux — Full install
+chmod +x ./scripts/setup-semantic.sh ./scripts/install-codex.sh
+./scripts/install-codex.sh --full --profile /abs/path/to/my-project.profile.json
 ```
+
+#### Claude Code (Binary + 4 Bilingual Skills + `claude mcp add`)
+Installs `harness` and all 4 skills into `~/.claude/skills/` and registers (with `-RegisterMcp` / `--register-mcp`) or prints the `claude mcp add --scope user arturito ...` command (inspect/toggle anytime with `/mcp`):
+```powershell
+# Windows (PowerShell) — Full install & register MCP
+.\scripts\install-claude-code.ps1 -Full -Profile "C:\path\to\my-project.profile.json" -RegisterMcp
+```
+```sh
+# macOS / Linux — Full install & register MCP
+chmod +x ./scripts/setup-semantic.sh ./scripts/install-claude-code.sh
+./scripts/install-claude-code.sh --full --profile /abs/path/to/my-project.profile.json --register-mcp
+```
+
+> [!TIP]
+> You can share the **exact same local `.profile.json`** (and its `topology.json`, `vault/`, and `approved/` rules) across Antigravity, Codex App, and Claude Code simultaneously.
 
 ---
 

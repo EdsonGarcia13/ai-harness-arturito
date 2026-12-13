@@ -4,11 +4,32 @@ set -euo pipefail
 # Build and install the Arturito Antigravity Plugin (Skills + Read-Only MCP + Mascot MCP App UI).
 # Usage:
 #   ./scripts/install-antigravity-plugin.sh
-#   ./scripts/install-antigravity-plugin.sh /abs/path/to/my-project.profile.json
+#   ./scripts/install-antigravity-plugin.sh --full
+#   ./scripts/install-antigravity-plugin.sh --full --profile /abs/path/to/my-project.profile.json
 
-PROFILE_PATH="${1:-}"
+FULL=0
+PROFILE_PATH=""
+MODEL_DIR="${ARTURITO_MODEL_DIR:-$HOME/.arturito-models}"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --full) FULL=1; shift ;;
+    --profile) PROFILE_PATH="$2"; shift 2 ;;
+    --model-dir) MODEL_DIR="$2"; shift 2 ;;
+    *) PROFILE_PATH="$1"; shift ;;
+  esac
+done
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PLUGIN_ROOT="${PLUGIN_ROOT:-$HOME/.gemini/config/plugins/arturito}"
+
+if [[ "$FULL" -eq 1 ]]; then
+  echo "[Arturito] Running Full semantic setup (EmbeddingGemma 2 + Python deps)..."
+  "$REPO_ROOT/scripts/setup-semantic.sh" "$MODEL_DIR"
+  PY_BIN="${PYTHON:-$(command -v python3 || command -v python)}"
+  export ARTURITO_PYTHON="$(cd "$(dirname "$PY_BIN")" && pwd)/$(basename "$PY_BIN")"
+  export ARTURITO_MODEL_DIR="$(cd "$MODEL_DIR" && pwd)"
+fi
 
 mkdir -p "$PLUGIN_ROOT/bin" "$PLUGIN_ROOT/assets" "$PLUGIN_ROOT/skills"
 
@@ -25,16 +46,24 @@ for skill in arturito sync-to-kafka legacy-characterize lang-migration; do
 done
 
 ABS_PLUGIN_ROOT="$(cd "$PLUGIN_ROOT" && pwd)"
+ENV_ENTRIES=()
 if [[ -n "$PROFILE_PATH" ]]; then
+  ENV_ENTRIES+=("\"ARTURITO_PROFILE\": \"$PROFILE_PATH\"")
+fi
+if [[ -n "${ARTURITO_PYTHON:-}" && -n "${ARTURITO_MODEL_DIR:-}" ]]; then
+  ENV_ENTRIES+=("\"ARTURITO_PYTHON\": \"$ARTURITO_PYTHON\"")
+  ENV_ENTRIES+=("\"ARTURITO_MODEL_DIR\": \"$ARTURITO_MODEL_DIR\"")
+fi
+
+if [[ "${#ENV_ENTRIES[@]}" -gt 0 ]]; then
+  ENV_JSON="$(IFS=', '; echo "${ENV_ENTRIES[*]}")"
   cat > "$PLUGIN_ROOT/mcp_config.json" <<EOF
 {
   "mcpServers": {
     "arturito": {
       "command": "$ABS_PLUGIN_ROOT/bin/harness",
       "args": ["mcp", "--plugin-data", "\${PLUGIN_DATA}"],
-      "env": {
-        "ARTURITO_PROFILE": "$PROFILE_PATH"
-      }
+      "env": { $ENV_JSON }
     }
   }
 }

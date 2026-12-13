@@ -1,13 +1,18 @@
 <#
 .SYNOPSIS
   Build and install the Arturito Antigravity Plugin (Skills + Read-Only MCP + Mascot MCP App UI).
+  Pass -Full to also install EmbeddingGemma 2 + Python deps and wire ARTURITO_PYTHON / ARTURITO_MODEL_DIR automatically.
 .EXAMPLE
   .\scripts\install-antigravity-plugin.ps1
-  .\scripts\install-antigravity-plugin.ps1 -Profile "C:\work\my-project-harness\my-project.profile.json"
+  .\scripts\install-antigravity-plugin.ps1 -Full
+  .\scripts\install-antigravity-plugin.ps1 -Full -Profile "C:\work\my-project-harness\my-project.profile.json"
 #>
 [CmdletBinding()]
 param(
     [string]$Profile = "",
+    [switch]$Full,
+    [string]$ModelDir = (Join-Path $env:USERPROFILE ".arturito-models"),
+    [string]$Python = "",
     [string]$GoExe = "go",
     [string]$PluginRoot = (Join-Path $env:USERPROFILE ".gemini\config\plugins\arturito")
 )
@@ -17,6 +22,14 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 $binDir = Join-Path $PluginRoot "bin"
 $assetsDir = Join-Path $PluginRoot "assets"
 $skillsDir = Join-Path $PluginRoot "skills"
+
+if ($Full) {
+    Write-Host "[Arturito] Running Full semantic setup (EmbeddingGemma 2 + Python deps)..." -ForegroundColor Cyan
+    $setupParams = @{ ModelDir = $ModelDir; PersistEnv = $true }
+    if ($Python) { $setupParams["Python"] = $Python }
+    & (Join-Path $PSScriptRoot "setup-semantic.ps1") @setupParams
+    if ($LASTEXITCODE -ne 0) { throw "setup-semantic.ps1 failed" }
+}
 
 New-Item -ItemType Directory -Force -Path $binDir, $assetsDir, $skillsDir | Out-Null
 
@@ -45,9 +58,17 @@ $serverEntry = [ordered]@{
     command = $exePath
     args    = @('mcp', '--plugin-data', '${PLUGIN_DATA}')
 }
+
+$envMap = [ordered]@{}
 if ($Profile) {
-    $absProfile = (Resolve-Path $Profile).Path
-    $serverEntry["env"] = [ordered]@{ ARTURITO_PROFILE = $absProfile }
+    $envMap["ARTURITO_PROFILE"] = (Resolve-Path $Profile).Path
+}
+if ($env:ARTURITO_PYTHON -and $env:ARTURITO_MODEL_DIR) {
+    $envMap["ARTURITO_PYTHON"] = $env:ARTURITO_PYTHON
+    $envMap["ARTURITO_MODEL_DIR"] = $env:ARTURITO_MODEL_DIR
+}
+if ($envMap.Count -gt 0) {
+    $serverEntry["env"] = $envMap
 }
 
 $mcpConfig = [ordered]@{
@@ -60,4 +81,9 @@ $mcpJson = $mcpConfig | ConvertTo-Json -Depth 6
 
 Write-Host ""
 Write-Host "Bzz-click! Installed Arturito Antigravity Plugin at: $PluginRoot" -ForegroundColor Green
+if ($envMap.Contains("ARTURITO_MODEL_DIR")) {
+    Write-Host "Mode: FULL (Go + EmbeddingGemma 2 semantic search + SQLite vector cache)" -ForegroundColor Cyan
+} else {
+    Write-Host "Mode: CORE (pure Go; re-run with -Full to enable EmbeddingGemma 2)" -ForegroundColor Cyan
+}
 Write-Host "Open Customizations in Antigravity to toggle Arturito On/Off live (no restart needed)."

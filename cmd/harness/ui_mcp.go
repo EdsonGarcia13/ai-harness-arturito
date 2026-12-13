@@ -210,7 +210,7 @@ func resolvePluginProfile(pluginData string) (string, error) {
 	}
 	defaultProfile := filepath.Join(absDir, "default.profile.json")
 	if _, err := os.Stat(defaultProfile); os.IsNotExist(err) {
-		if _, err := review.InitProject(absDir, "default"); err != nil {
+		if _, err := review.InitProject(absDir, "default", review.ModelConfigured()); err != nil {
 			return "", err
 		}
 	}
