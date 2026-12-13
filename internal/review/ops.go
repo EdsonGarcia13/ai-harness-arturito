@@ -26,7 +26,8 @@ type InitReport struct {
 }
 
 // InitProject scaffolds a local-first project workspace outside Git.
-func InitProject(dir, name string) (InitReport, error) {
+// Pass semantic=true to enable EmbeddingGemma 2 semantic search and local SQLite caching.
+func InitProject(dir, name string, semantic ...bool) (InitReport, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		name = "project"
@@ -55,11 +56,18 @@ func InitProject(dir, name string) (InitReport, error) {
 			return InitReport{}, err
 		}
 	}
+	useSemantic := len(semantic) > 0 && semantic[0]
+	model := "none"
+	cache := false
+	if useSemantic {
+		model = "gemma2"
+		cache = true
+	}
 	starterProfile := profile{
 		Memory:   memoryID,
 		Vault:    "vault",
-		Model:    "none",
-		Cache:    false,
+		Model:    model,
+		Cache:    cache,
 		Topology: "topology.json",
 		Repos:    []RepoConfig{},
 		Checks:   []SourceCheck{},

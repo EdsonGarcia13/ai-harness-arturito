@@ -119,12 +119,14 @@ glob schema watches, Kafka blast-radius tracing, and read-only MCP tools.`,
 
 	// Operator-only local lifecycle commands (never exposed over MCP).
 	var initName string
+	var initSemantic bool
 	initCmd := &cobra.Command{Use: "init DIR", Short: "Scaffold a new local project workspace outside Git", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			out, err := review.InitProject(args[0], initName)
+			out, err := review.InitProject(args[0], initName, initSemantic)
 			return write(cmd, out, err)
 		}}
 	initCmd.Flags().StringVar(&initName, "name", "project", "Profile filename prefix (e.g. orders-platform)")
+	initCmd.Flags().BoolVar(&initSemantic, "semantic", false, "Enable local EmbeddingGemma 2 semantic search and SQLite vector cache in the generated profile")
 
 	var syncFetch, syncAccept bool
 	syncCmd := &cobra.Command{Use: "sync", Short: "Check git freshness, pinned checks, and glob watches (use --accept after review)", Args: cobra.NoArgs,

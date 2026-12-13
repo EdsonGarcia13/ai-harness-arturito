@@ -38,7 +38,15 @@ func TestInitRuleWatchSyncAndDoctorLifecycle(t *testing.T) {
 	runGit("add", ".")
 	runGit("commit", "-m", "initial")
 
-	// 1. Init workspace.
+	// 1. Init workspace (and verify optional --semantic mode).
+	semRep, err := InitProject(filepath.Join(dir, "semantic-state"), "sem", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	semCfg, _, err := parseProfileFile(semRep.Profile)
+	if err != nil || semCfg.Model != "gemma2" || !semCfg.Cache {
+		t.Fatal("expected gemma2 + cache for --semantic init:", semCfg, err)
+	}
 	initRep, err := InitProject(workspace, "billing")
 	if err != nil {
 		t.Fatal(err)

@@ -124,21 +124,18 @@ flowchart LR
 
 ## 📦 Installation
 
-### What do you actually need?
+Choose **Core Install** (1 minute, pure Go — zero Python or model downloads) or **Full Install** (adds local bilingual semantic search with EmbeddingGemma 2 + built-in SQLite vector cache for large architecture vaults).
 
-Arturito works out of the box as a **single pure-Go binary** (`"model": "none"`). You do **not** need Obsidian, a separate SQLite install, Python, or local LLMs to start using it on real projects.
+| Component | Core Install | Full Install | Purpose |
+| --- | :---: | :---: | --- |
+| **Go 1.26+** | Required | Required | Builds the `harness` binary (`exact`, `keywords`, `route`, `recall`, `impact`, `sync`, `doctor`, `mcp`) |
+| **Git** | Recommended | Recommended | Enables `harness sync --fetch` multi-repo remote drift checks |
+| **Python 3.11+ & EmbeddingGemma 2** | — | Required | Local bilingual semantic search (`"model": "gemma2"`) with SHA-256-verified ONNX weights |
+| **SQLite** | — | Built into Python | No separate SQLite install needed — Python's `sqlite3` handles the local vector cache automatically |
+| **Obsidian** | Optional | Optional | Friendly UI for browsing/editing `vault/` Markdown files (**no plugin required**; VS Code or any editor works too) |
 
-| Component | Required? | Purpose |
-| --- | --- | --- |
-| **Go 1.26+** | **Required** | Builds the `harness` binary (`exact`, `keywords`, `route`, `recall`, `impact`, `sync`, `doctor`, and `mcp`) |
-| **Git** | Optional *(recommended)* | Enables `harness sync --fetch` to check remote drift across microservice repos |
-| **Obsidian** | Optional | Friendly UI for browsing/editing your `vault/` Markdown folder — plain `.md` files work in any editor with **no Obsidian plugin required** |
-| **SQLite** | **Not needed separately** | Unused in pure-Go mode (`"model": "none"`). When using local embeddings, Python's built-in `sqlite3` library handles the vector cache automatically |
-| **Python 3.11+ & EmbeddingGemma 2** | Optional | Only needed if you want local conceptual/bilingual semantic search over large prose vaults (`"model": "gemma2"`) |
+### 1. Core Install (Pure Go — Fast Start)
 
-### Install the core binary (Recommended)
-
-**Option A — Clone and build locally:**
 ```powershell
 # Windows (PowerShell)
 git clone https://github.com/EdsonGarcia13/ai-harness-arturito.git
@@ -154,56 +151,54 @@ go build -o bin/harness ./cmd/harness
 ./bin/harness about
 ```
 
-**Option B — Install globally into `$GOPATH/bin` (`harness` available in any folder):**
+Or install globally into `$GOPATH/bin`:
 ```sh
 go install github.com/EdsonGarcia13/ai-harness-arturito/cmd/harness@latest
-harness about
 ```
 
-### Optional add-ons
+### 2. Full Install (Adds Local Semantic Search with EmbeddingGemma 2)
+
+After the Core Install, run the **one-command setup script** to install the pinned Python packages (`numpy`, `onnxruntime`, `tokenizers`), download and SHA-256-verify the 3 EmbeddingGemma 2 ONNX files, and check Python's built-in `sqlite3`:
+
+```powershell
+# Windows (PowerShell) — add -PersistEnv to save ARTURITO_PYTHON & ARTURITO_MODEL_DIR permanently
+.\scripts\setup-semantic.ps1 -PersistEnv
+```
+```sh
+# macOS / Linux
+chmod +x ./scripts/setup-semantic.sh
+./scripts/setup-semantic.sh
+```
+
+Then initialize your project with `--semantic` (sets `"model": "gemma2"` and `"cache": true`) and warm the local vector cache:
+```sh
+./bin/harness init ../my-project-harness --name my-project --semantic
+./bin/harness index --profile ../my-project-harness/my-project.profile.json
+```
+
+> [!TIP]
+> Even in **Full Install** mode (`"model": "gemma2"`), fast lookups (`route`, `recall`, `impact`, `--exact`, `--keywords`) skip the embedding model and run in pure Go in milliseconds — EmbeddingGemma 2 only activates for conceptual semantic discovery.
 
 <details>
-<summary><strong>Optional 1: Using Obsidian with your project vault</strong></summary>
+<summary><strong>Optional: Using Obsidian with your project vault (no plugin needed)</strong></summary>
 
-1. Install [Obsidian](https://obsidian.md/) (optional — VS Code or any Markdown editor works identically).
-2. Run `harness init ../my-project-harness --name my-project`.
+1. Install [Obsidian](https://obsidian.md/) (optional — any Markdown editor works identically).
+2. Run `harness init ../my-project-harness --name my-project` (add `--semantic` for Full Install).
 3. In Obsidian, choose **Open folder as vault** and select `../my-project-harness/vault`.
-4. No Obsidian plugin, cloud sync, or database is needed. Arturito ignores `.obsidian/`, `Attachments/`, and `Adjuntos/` automatically.
+4. Arturito ignores `.obsidian/`, `Attachments/`, and `Adjuntos/` automatically.
 
 </details>
 
 <details>
-<summary><strong>Optional 2: Local Semantic Search with EmbeddingGemma 2 (Python + ONNX + built-in SQLite)</strong></summary>
+<summary><strong>Manual EmbeddingGemma 2 setup (without the script)</strong></summary>
 
-Pure-Go mode (`"model": "none"`) already covers exact event headings (`--exact`), fast term search (`--keywords`), SHA-256 rules (`recall`), smart routing (`route`), and Kafka blast-radius tracing (`impact`). Add EmbeddingGemma 2 only if you want conceptual/bilingual search across a large prose vault:
-
-1. **Install Python 3.11+** (tested on **Python 3.12**; `sqlite3` is already included in the Python standard library — no separate SQLite install needed).
-2. **Create a trusted model directory** outside your vault and Git repo (for example `C:\arturito-models` or `~/arturito-models`), and install the pinned runtime dependencies into its `packages` folder:
+1. Install Python 3.11+ (tested on Python 3.12 with built-in `sqlite3`).
+2. Install dependencies into `<ARTURITO_MODEL_DIR>/packages`:
    ```sh
-   mkdir -p ~/arturito-models/gemma2 ~/arturito-models/packages
    python -m pip install --target ~/arturito-models/packages numpy==2.3.5 onnxruntime==1.23.2 tokenizers==0.22.1
    ```
-3. **Download the 3 pinned ONNX files** from the [EmbeddingGemma 2 ONNX export](https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/tree/daa72c51243991dfcaf9f9137d2c573d8f7790c0) and place them directly inside `~/arturito-models/gemma2/`:
-   - `tokenizer.json`
-   - `model_quantized.onnx` *(from `onnx/model_quantized.onnx`)*
-   - `model_quantized.onnx_data` *(from `onnx/model_quantized.onnx_data`)*
-
-   *(Arturito verifies the exact SHA-256 hash of all three files before running inference.)*
-4. **Set the two environment variables** in your shell or MCP client config:
-   ```powershell
-   # Windows (PowerShell)
-   $env:ARTURITO_PYTHON = (Get-Command python).Source
-   $env:ARTURITO_MODEL_DIR = "C:\arturito-models"
-   ```
-   ```sh
-   # macOS / Linux
-   export ARTURITO_PYTHON="$(which python3)"
-   export ARTURITO_MODEL_DIR="$HOME/arturito-models"
-   ```
-5. **Enable in your profile:** set `"model": "gemma2"` and `"cache": true` in `my-project.profile.json`, then warm the local SQLite vector cache:
-   ```sh
-   harness index --profile ../my-project-harness/my-project.profile.json
-   ```
+3. Download the 3 pinned files from the [EmbeddingGemma 2 ONNX export](https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/tree/daa72c51243991dfcaf9f9137d2c573d8f7790c0) into `<ARTURITO_MODEL_DIR>/gemma2/`: `tokenizer.json`, `model_quantized.onnx`, and `model_quantized.onnx_data`.
+4. Set `ARTURITO_PYTHON` (absolute path to Python) and `ARTURITO_MODEL_DIR` (absolute path to the model root).
 
 </details>
 
