@@ -85,7 +85,7 @@ func TestProjectMCP(t *testing.T) {
 		{"Check order event", cwd, "UserPromptSubmit"},
 		{"Check order event", dir, "checkout mismatch"},
 	} {
-		result, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "arturito_prompt", Arguments: submitInput{c.task, c.dir}})
+		result, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "arturito_prompt", Arguments: submitInput{Prompt: c.task, CWD: c.dir}})
 		if err != nil || result.IsError {
 			t.Fatal(result, err)
 		}
@@ -310,5 +310,97 @@ func TestPluginDataMCPAppUI(t *testing.T) {
 	sb, _ := json.Marshal(swRes.StructuredContent)
 	if !strings.Contains(string(sb), `"project_name":"default"`) {
 		t.Fatal("expected live switch back to default:", string(sb))
+	}
+}
+
+func TestAuditRegressionCrossRepoAndSessionDedup(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "harness.exe")
+	if b, err := exec.CommandContext(ctx, "go", "build", "-o", exe, ".").CombinedOutput(); err != nil {
+		t.Fatal(err, string(b))
+	}
+	ws := filepath.Join(dir, "alpha-harness")
+	alphaRepo := filepath.Join(dir, "alpha-repo")
+	betaRepo := filepath.Join(dir, "beta-repo")
+	for _, d := range []string{alphaRepo, betaRepo} {
+		if err := os.MkdirAll(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srcFile := filepath.Join(alphaRepo, "retry.go")
+	testFile := filepath.Join(alphaRepo, "retry_test.go")
+	if err := os.WriteFile(srcFile, []byte("package alpha // 3 retries"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(testFile, []byte("package alpha // test 3 retries"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	initRep, err := review.InitProject(ws, "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := review.AddRepo(ctx, initRep.Profile, review.AddRepoInput{Path: alphaRepo, Name: "alpha"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := review.AddRule(initRep.Profile, review.AddRuleInput{
+		Key: "orders.v1.retry", Fact: "Retry three times", Exception: "Except during replay",
+		Source: "retry.go", Test: "retry_test.go", Repo: "alpha",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Finding 1: Start the MCP server with working directory = betaRepo while profile ONLY registers alphaRepo!
+	cmd := exec.CommandContext(ctx, exe, "mcp", "--profile", initRep.Profile)
+	cmd.Dir = betaRepo
+	client := mcp.NewClient(&mcp.Implementation{Name: "audit-check", Version: "1"}, nil)
+	sess, err := client.Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+
+	callHook := func(in submitInput) string {
+		t.Helper()
+		res, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "arturito_prompt", Arguments: in})
+		if err != nil || res.IsError {
+			t.Fatal(res, err)
+		}
+		b, _ := json.Marshal(res.StructuredContent)
+		return string(b)
+	}
+
+	// Beta prompt MUST be blocked with checkout mismatch even though server started in betaRepo!
+	betaOut := callHook(submitInput{Prompt: "Order retries v1", CWD: betaRepo, SessionID: "s-beta"})
+	if !strings.Contains(betaOut, "checkout mismatch") || strings.Contains(betaOut, "Retry three times") {
+		t.Fatal("cross-project leak from server CWD:", betaOut)
+	}
+
+	// Finding 3: Session-scoped deduplication in authorized alphaRepo.
+	turn1 := callHook(submitInput{Prompt: "Order retries v1", CWD: alphaRepo, SessionID: "s1"})
+	if !strings.Contains(turn1, "Retry three times") {
+		t.Fatal("expected full preload on turn 1:", turn1)
+	}
+	turn2 := callHook(submitInput{Prompt: "Order retries v1", CWD: alphaRepo, SessionID: "s1"})
+	if !strings.Contains(turn2, "Reuse earlier session evidence") || len(turn2) >= len(turn1)/2 {
+		t.Fatal("expected compact reuse notice on turn 2:", turn2)
+	}
+	// Context compaction invalidates reuse and re-sends full payload!
+	afterCompact := callHook(submitInput{Prompt: "Order retries v1", CWD: alphaRepo, SessionID: "s1", CompactionSeq: 1})
+	if !strings.Contains(afterCompact, "Retry three times") {
+		t.Fatal("expected full preload after compaction:", afterCompact)
+	}
+	// Different session never reuses s1's cache!
+	otherSess := callHook(submitInput{Prompt: "Order retries v1", CWD: alphaRepo, SessionID: "s2"})
+	if !strings.Contains(otherSess, "Retry three times") {
+		t.Fatal("expected full preload for distinct session:", otherSess)
+	}
+	// Stale source immediately invalidates and NEVER gets suppressed!
+	if err := os.WriteFile(srcFile, []byte("package alpha // 1 retry"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	staleOut := callHook(submitInput{Prompt: "Order retries v1", CWD: alphaRepo, SessionID: "s1", CompactionSeq: 1})
+	if !strings.Contains(staleOut, `\"state\":\"stale\"`) || strings.Contains(staleOut, "Reuse earlier") {
+		t.Fatal("expected stale warning, got:", staleOut)
 	}
 }

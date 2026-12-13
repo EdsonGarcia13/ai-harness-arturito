@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 type AddRepoInput struct {
@@ -29,6 +30,7 @@ type AddRepoReport struct {
 	WatchName       string   `json:"watch_name,omitempty"`
 	WatchPatterns   []string `json:"watch_patterns,omitempty"`
 	WatchedFiles    int      `json:"watched_files,omitempty"`
+	WatchedSample   []string `json:"watched_sample,omitempty"`
 	DetectedSchemas []string `json:"detected_schemas,omitempty"`
 	DetectedTopics  []string `json:"detected_topics,omitempty"`
 	TopologyAdded   bool     `json:"topology_added"`
@@ -138,6 +140,7 @@ func AddRepo(ctx context.Context, profilePath string, in AddRepoInput) (AddRepoR
 				rep.WatchName = watchName
 				rep.WatchPatterns = disc.watchPatterns
 				rep.WatchedFiles = diff.FileCount
+				rep.WatchedSample = sampleMapKeys(diff.scannedFile, 10)
 			}
 		}
 	}
@@ -192,9 +195,44 @@ func AddRepo(ctx context.Context, profilePath string, in AddRepoInput) (AddRepoR
 		}
 	}
 
-	// Refresh sync state so the newly registered repo starts with a clean baseline.
-	_, _ = SyncProject(ctx, p.profilePath, SyncOptions{Accept: true})
+	// Finding 2 fix: record initial sync state ONLY for the newly added repo.
+	// Never run profile-wide sync --accept here, so pending drift on existing
+	// checks or watches stays strictly pending until reviewed by the operator.
+	if err := initSingleRepoSyncState(ctx, p.profilePath, cfg.Repos[len(cfg.Repos)-1]); err != nil {
+		return AddRepoReport{}, err
+	}
 	return rep, nil
+}
+
+func initSingleRepoSyncState(ctx context.Context, profilePath string, r RepoConfig) error {
+	st := inspectRepo(ctx, r, RepoSyncState{}, false)
+	if st.Error != "" {
+		return nil
+	}
+	syncFile := loadSyncState(profilePath)
+	now := time.Now().UTC().Format(time.RFC3339)
+	syncFile.UpdatedAt = now
+	if syncFile.Repos == nil {
+		syncFile.Repos = map[string]RepoSyncState{}
+	}
+	syncFile.Repos[r.Name] = RepoSyncState{
+		Commit:    st.Commit,
+		SyncedAt:  now,
+		RemoteRef: st.RemoteRef,
+	}
+	return writeJSONFile(syncStatePath(profilePath), syncFile)
+}
+
+func sampleMapKeys(m map[string]string, limit int) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	if len(keys) > limit {
+		keys = keys[:limit]
+	}
+	return keys
 }
 
 func normalizeRepoName(raw string) string {
@@ -235,7 +273,6 @@ type repoDiscovery struct {
 func discoverRepoArtifacts(repoRoot string) repoDiscovery {
 	var out repoDiscovery
 	patternSet := map[string]bool{}
-	restPatterns := map[string]bool{}
 	topicSet := map[string]bool{}
 	eventSet := map[string]bool{}
 	langCounts := map[string]int{}
@@ -363,19 +400,18 @@ func discoverRepoArtifacts(repoRoot string) repoDiscovery {
 			out.schemas = append(out.schemas, relSlash)
 		}
 
-		for _, dirHint := range []string{
-			"kafka", "events", "schemas", "contracts", "consumers", "producers", "outbox",
-			"liquibase", "changelogs", "changelog", "flyway", "migrations", "mongock", "mongodb", "mongo", "collections",
-		} {
-			if strings.Contains("/"+lowerRel, "/"+dirHint+"/") {
-				patternSet["**/"+dirHint+"/**/*"] = true
-			}
-		}
-
-		// Track REST boundary folders as fallback when no explicit schema/contract/migration files exist.
-		for _, restHint := range []string{"controllers", "routes", "handlers"} {
-			if strings.Contains("/"+lowerRel, "/"+restHint+"/") {
-				restPatterns["**/"+restHint+"/**/*"] = true
+		// Finding 6 fix: preserve actual directory segment casing (e.g. "Controllers")
+		// so globs match accurately on case-sensitive paths, and include REST boundary
+		// folders even when SQL/DB migrations are also present in the same repo.
+		segs := strings.Split(relSlash, "/")
+		dirSegs := segs[:len(segs)-1]
+		for _, seg := range dirSegs {
+			lseg := strings.ToLower(seg)
+			switch lseg {
+			case "kafka", "events", "schemas", "contracts", "consumers", "producers", "outbox",
+				"liquibase", "changelogs", "changelog", "flyway", "migrations", "mongock", "mongodb", "mongo", "collections",
+				"controllers", "routes", "handlers":
+				patternSet["**/"+seg+"/**/*"] = true
 			}
 		}
 
@@ -413,14 +449,6 @@ func discoverRepoArtifacts(repoRoot string) repoDiscovery {
 		}
 	}
 	out.language = bestLang
-
-	// If no explicit contract/schema/Kafka/DB migration patterns were found,
-	// fall back to REST boundary folders (controllers/routes/handlers) when present.
-	if len(patternSet) == 0 {
-		for pat := range restPatterns {
-			patternSet[pat] = true
-		}
-	}
 
 	for pat := range patternSet {
 		out.watchPatterns = append(out.watchPatterns, pat)

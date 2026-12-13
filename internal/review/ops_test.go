@@ -115,14 +115,35 @@ func TestInitRuleWatchSyncAndDoctorLifecycle(t *testing.T) {
 		t.Fatal("expected hot-reload to clear drift after sync --accept:", err)
 	}
 
-	// 7. Modify rule source -> rule flips stale -> RefreshRules restores it.
+	// 7. Modify rule source -> rule flips stale -> guard against silent overwrite,
+	// silent downgrade, and blind refresh without confirming meaning.
 	put(t, filepath.Join(repoDir, "src", "invoice.go"), "package billing\n// updated rounding")
 	doc, err := DoctorProject(t.Context(), initRep.Profile)
 	if err != nil || doc.Healthy || len(doc.StaleRules) != 1 || doc.StaleRules[0] != "billing.v1.rounding" {
 		t.Fatal("expected doctor to flag stale rule:", doc, err)
 	}
-	refreshed, err := RefreshRules(initRep.Profile, "", true)
-	if err != nil || len(refreshed) != 1 || !refreshed[0].Changed {
+	// Overwriting an existing rule without Replace must fail.
+	if _, err := AddRule(initRep.Profile, AddRuleInput{
+		Key: "billing.v1.rounding", Fact: "Different rule", Exception: "None", Source: "src/invoice.go", Test: "src/invoice_test.go", Repo: "billing",
+	}); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatal("expected AddRule to refuse silent overwrite:", err)
+	}
+	// Downgrading a reviewed rule to observed without AllowDowngrade must fail even with Replace.
+	if _, err := AddRule(initRep.Profile, AddRuleInput{
+		Key: "billing.v1.rounding", Fact: "Downgraded rule", Source: "src/invoice.go", Repo: "billing", Replace: true,
+	}); err == nil || !strings.Contains(err.Error(), "downgrade") {
+		t.Fatal("expected AddRule to refuse silent downgrade:", err)
+	}
+	// Blind refresh without --unchanged or --fact must fail.
+	if _, err := RefreshRule(initRep.Profile, RefreshRuleInput{Key: "billing.v1.rounding"}); err == nil {
+		t.Fatal("expected RefreshRule to refuse blind digest refresh")
+	}
+	// Explicit refresh with updated wording restores health and records old/new fact.
+	refreshed, err := RefreshRule(initRep.Profile, RefreshRuleInput{
+		Key:     "billing.v1.rounding",
+		NewFact: "Use banker rounding in integer cents",
+	})
+	if err != nil || !refreshed.Changed || refreshed.OldFact != "Use half-up rounding in integer cents" || refreshed.Fact != "Use banker rounding in integer cents" {
 		t.Fatal("unexpected refresh result:", refreshed, err)
 	}
 	doc, err = DoctorProject(t.Context(), initRep.Profile)

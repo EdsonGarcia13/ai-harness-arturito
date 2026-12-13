@@ -25,9 +25,10 @@ type pluginRegistry struct {
 // server, allowing the human operator to switch or create isolated projects
 // live from the Arturito dashboard without restarting MCP.
 type pluginHost struct {
-	mu      sync.RWMutex
-	dataDir string
-	current *review.Project
+	mu       sync.RWMutex
+	dataDir  string
+	current  *review.Project
+	onSwitch func()
 }
 
 func openPluginHost(pluginData string) (*pluginHost, error) {
@@ -197,9 +198,13 @@ func (h *pluginHost) SwitchProject(ctx context.Context, in switchProjectInput) (
 	h.mu.Lock()
 	old := h.current
 	h.current = next
+	cb := h.onSwitch
 	h.mu.Unlock()
 	if old != nil {
 		_ = old.Close()
+	}
+	if cb != nil {
+		cb()
 	}
 	_ = os.WriteFile(h.activePtrPath(), []byte(next.ProfilePath()+"\n"), 0600)
 	return h.Dashboard(ctx)
@@ -266,9 +271,13 @@ func (h *pluginHost) LinkProfile(ctx context.Context, in linkProfileInput) (revi
 	h.mu.Lock()
 	old := h.current
 	h.current = p
+	cb := h.onSwitch
 	h.mu.Unlock()
 	if old != nil {
 		_ = old.Close()
+	}
+	if cb != nil {
+		cb()
 	}
 	_ = os.WriteFile(h.activePtrPath(), []byte(p.ProfilePath()+"\n"), 0600)
 	return h.Dashboard(ctx)

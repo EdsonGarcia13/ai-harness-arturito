@@ -105,7 +105,7 @@ flowchart LR
     D2["2. Automatic Detection\nGlob watch / SHA-256 check /\nharness sync --fetch"]
     D3["3. Hard Guardrail\nMCP & hook stop stale preload\nand name the exact changed files"]
     D4["4. Human Review\nInspect diff & run tests\n(never auto-refreshed)"]
-    D5["5. Operator Accept\nharness rule refresh --all\nharness sync --accept\n(MCP hot-reloads)"]
+    D5["5. Operator Accept\nharness rule refresh KEY --unchanged | --fact ...\nharness sync --accept\n(MCP hot-reloads)"]
 
     D1 --> D2 --> D3 --> D4 --> D5
 
@@ -319,8 +319,8 @@ Both interfaces execute the exact same Go code in `internal/review`. Pick the mo
 | --- | --- |
 | `harness init <dir> --name <id> [--semantic]` | Scaffolds a fresh isolated project profile, vault, topology, and memory scope |
 | `harness repo add <path> --profile <file>` | Registers a local repo (microservice, Liquibase/SQL/Prisma, MongoDB, or legacy REST), auto-detects stack & watches, and adds a starter entry to `topology.json` |
-| `harness rule add --profile <file> ...` | Computes SHA-256 hashes and saves `observed` (no test yet) or `reviewed` (source + test) rules |
-| `harness rule refresh [KEY \| --all]` | Refreshes SHA-256 digests and timestamps after operator diff review |
+| `harness rule add --profile <file> ... [--replace]` | Computes SHA-256 hashes and saves `observed` or `reviewed` rules (refuses silent overwrite/downgrade) |
+| `harness rule refresh KEY --unchanged \| --fact ...` | Refreshes SHA-256 digests for one rule after confirming its wording still holds or updating it |
 | `harness sync --profile <file> [--fetch] [--accept]` | Checks multi-repo git freshness, `checks`, and glob `watches` (`added`/`modified`/`removed`) |
 | `harness doctor --profile <file> [--strict]` | Audits stale/observed rules, drifted watches, duplicate vault headings, topology risks, and stale repos |
 

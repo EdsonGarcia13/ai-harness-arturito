@@ -33,4 +33,4 @@ Without an authorized source, state what remains unverified. Never fill project 
 
 When a verified rule or exception changes (or an `observed` rule gains a characterization test), show the active engagement, key, proposed wording, source, regression test, external refs (e.g. ticket/ADR) and actual test outcome. For replacements show the prior rule too. Ask once in chat whether to **approve, edit, reject or defer**. Skip routine refactors, unchanged rules and reminders without evidence.
 
-Leave writing to the operator via local CLI (`harness rule add` / `harness rule refresh` / `harness sync --accept`). A pending draft is not approved. Require a clear human decision before any local state is updated.
+Leave writing to the operator via local CLI (`harness rule add [--replace]` / `harness rule refresh <KEY> --unchanged | --fact "..."` / `harness sync --accept`). Never suggest blind bulk refreshes. A pending draft is not approved. Require a clear human decision before any local state is updated.

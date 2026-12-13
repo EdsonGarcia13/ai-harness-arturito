@@ -162,6 +162,7 @@ glob schema watches, Kafka blast-radius tracing, and read-only MCP tools.`,
 
 	ruleCmd := &cobra.Command{Use: "rule", Short: "Operator-only commands to add or refresh approved rules"}
 	var ruleKey, ruleFact, ruleException, ruleSource, ruleTest, ruleRepo, ruleTestRepo, ruleRefs string
+	var ruleReplace, ruleAllowDowngrade bool
 	ruleAddCmd := &cobra.Command{Use: "add", Short: "Create or update an approved local rule with SHA-256 verification", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if vault != "" || profile == "" {
@@ -172,14 +173,16 @@ glob schema watches, Kafka blast-radius tracing, and read-only MCP tools.`,
 				refs = strings.Split(ruleRefs, ",")
 			}
 			out, err := review.AddRule(profile, review.AddRuleInput{
-				Key:          ruleKey,
-				Fact:         ruleFact,
-				Exception:    ruleException,
-				Source:       ruleSource,
-				Test:         ruleTest,
-				Repo:         ruleRepo,
-				TestRepo:     ruleTestRepo,
-				ExternalRefs: refs,
+				Key:            ruleKey,
+				Fact:           ruleFact,
+				Exception:      ruleException,
+				Source:         ruleSource,
+				Test:           ruleTest,
+				Repo:           ruleRepo,
+				TestRepo:       ruleTestRepo,
+				ExternalRefs:   refs,
+				Replace:        ruleReplace,
+				AllowDowngrade: ruleAllowDowngrade,
 			})
 			return write(cmd, out, err)
 		}}
@@ -191,21 +194,27 @@ glob schema watches, Kafka blast-radius tracing, and read-only MCP tools.`,
 	ruleAddCmd.Flags().StringVar(&ruleRepo, "repo", "", "Registered repo name for portable relative source path")
 	ruleAddCmd.Flags().StringVar(&ruleTestRepo, "test-repo", "", "Registered repo name for test file (defaults to --repo)")
 	ruleAddCmd.Flags().StringVar(&ruleRefs, "refs", "", "Optional comma-separated external references (e.g. JIRA-123,ADR-04)")
+	ruleAddCmd.Flags().BoolVar(&ruleReplace, "replace", false, "Explicitly replace an existing rule after reviewing the prior wording")
+	ruleAddCmd.Flags().BoolVar(&ruleAllowDowngrade, "allow-downgrade", false, "Explicitly permit downgrading a reviewed rule to observed")
 
-	var refreshAll bool
-	ruleRefreshCmd := &cobra.Command{Use: "refresh [KEY]", Short: "Refresh SHA-256 digests for one rule or all stale rules after review", Args: cobra.MaximumNArgs(1),
+	var refreshUnchanged bool
+	var refreshFact, refreshException string
+	ruleRefreshCmd := &cobra.Command{Use: "refresh KEY", Short: "Refresh SHA-256 digests for one reviewed rule after verifying its meaning", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if vault != "" || profile == "" {
 				return fmt.Errorf("use --profile alone to select a project")
 			}
-			key := ""
-			if len(args) == 1 {
-				key = args[0]
-			}
-			out, err := review.RefreshRules(profile, key, refreshAll)
+			out, err := review.RefreshRule(profile, review.RefreshRuleInput{
+				Key:              args[0],
+				MeaningUnchanged: refreshUnchanged,
+				NewFact:          refreshFact,
+				NewException:     refreshException,
+			})
 			return write(cmd, out, err)
 		}}
-	ruleRefreshCmd.Flags().BoolVar(&refreshAll, "all", false, "Refresh all stale rules whose source or test files changed")
+	ruleRefreshCmd.Flags().BoolVar(&refreshUnchanged, "unchanged", false, "Confirm the rule meaning still holds after reviewing the source/test diff")
+	ruleRefreshCmd.Flags().StringVar(&refreshFact, "fact", "", "Updated single-line rule wording when behavior changed")
+	ruleRefreshCmd.Flags().StringVar(&refreshException, "exception", "", "Updated exception wording when behavior changed")
 	ruleCmd.AddCommand(ruleAddCmd, ruleRefreshCmd)
 
 	repoCmd := &cobra.Command{Use: "repo", Short: "Operator-only commands to register local microservice repositories"}

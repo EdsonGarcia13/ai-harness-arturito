@@ -107,20 +107,24 @@ func InitProject(dir, name string, semantic ...bool) (InitReport, error) {
 }
 
 type AddRuleInput struct {
-	Key          string
-	Fact         string
-	Exception    string
-	Source       string
-	Test         string
-	Repo         string
-	TestRepo     string
-	ExternalRefs []string
+	Key            string
+	Fact           string
+	Exception      string
+	Source         string
+	Test           string
+	Repo           string
+	TestRepo       string
+	ExternalRefs   []string
+	Replace        bool
+	AllowDowngrade bool
 }
 
 type RuleOpResult struct {
 	Key             string `json:"key"`
 	Status          string `json:"status"`
 	File            string `json:"file"`
+	Fact            string `json:"fact,omitempty"`
+	OldFact         string `json:"old_fact,omitempty"`
 	SourceSHA256    string `json:"source_sha256"`
 	OldSourceSHA256 string `json:"old_source_sha256,omitempty"`
 	TestSHA256      string `json:"test_sha256,omitempty"`
@@ -203,6 +207,22 @@ func AddRule(profilePath string, in AddRuleInput) (RuleOpResult, error) {
 		return RuleOpResult{}, err
 	}
 	dest := filepath.Join(p.memoryDir, key+".json")
+	var oldFact string
+	if rawPrev, err := os.ReadFile(dest); err == nil {
+		var prev memoryRecord
+		_ = json.Unmarshal(rawPrev, &prev)
+		prevStatus := prev.Status
+		if prevStatus == "" {
+			prevStatus = "reviewed"
+		}
+		if !in.Replace {
+			return RuleOpResult{}, fmt.Errorf("rule %q already exists (status=%s, fact=%q): review the prior rule and pass --replace to update", key, prevStatus, prev.Fact)
+		}
+		if prevStatus == "reviewed" && record.Status == "observed" && !in.AllowDowngrade {
+			return RuleOpResult{}, fmt.Errorf("refusing to downgrade reviewed rule %q to observed without --allow-downgrade", key)
+		}
+		oldFact = prev.Fact
+	}
 	if err := writeJSONFile(dest, record); err != nil {
 		return RuleOpResult{}, err
 	}
@@ -210,101 +230,112 @@ func AddRule(profilePath string, in AddRuleInput) (RuleOpResult, error) {
 		Key:          key,
 		Status:       record.Status,
 		File:         dest,
+		Fact:         record.Fact,
+		OldFact:      oldFact,
 		SourceSHA256: record.Source.SHA256,
 		TestSHA256:   record.Test.SHA256,
 		Changed:      true,
 	}, nil
 }
 
-// RefreshRules recalculates SHA-256 digests and reviewed timestamps for one rule
-// or all stale rules after explicit operator verification.
-func RefreshRules(profilePath, key string, all bool) ([]RuleOpResult, error) {
+type RefreshRuleInput struct {
+	Key              string
+	MeaningUnchanged bool
+	NewFact          string
+	NewException     string
+}
+
+// RefreshRule recalculates SHA-256 digests and reviewed timestamp for one rule
+// ONLY after the operator explicitly confirms that the rule wording still holds
+// (MeaningUnchanged=true) or provides updated wording (NewFact/NewException).
+// Bulk blind refresh (--all) is intentionally disallowed to prevent re-approving
+// outdated claims after behavioral changes.
+func RefreshRule(profilePath string, in RefreshRuleInput) (RuleOpResult, error) {
 	p, err := OpenProject(profilePath)
 	if err != nil {
-		return nil, err
+		return RuleOpResult{}, err
 	}
 	defer p.Close()
 	if !p.MemoryEnabled() {
-		return nil, errors.New("profile does not have memory enabled")
+		return RuleOpResult{}, errors.New("profile does not have memory enabled")
 	}
-	if !all && !validKey(strings.TrimSpace(key)) {
-		return nil, errors.New("specify a valid rule key or pass --all")
+	k := strings.TrimSpace(in.Key)
+	if !validKey(k) {
+		return RuleOpResult{}, errors.New("specify a single valid rule key to refresh after reviewing its diff")
 	}
-	var targets []string
-	if all {
-		entries, err := os.ReadDir(p.memoryDir)
-		if err != nil {
-			return nil, err
-		}
-		for _, e := range entries {
-			if k, ok := strings.CutSuffix(e.Name(), ".json"); ok && validKey(k) {
-				targets = append(targets, k)
-			}
-		}
-		sort.Strings(targets)
-	} else {
-		targets = []string{strings.TrimSpace(key)}
+	newFact := strings.TrimSpace(in.NewFact)
+	newExc := strings.TrimSpace(in.NewException)
+	if !in.MeaningUnchanged && newFact == "" && newExc == "" {
+		return RuleOpResult{}, fmt.Errorf("cannot blindly refresh %q: inspect the diff and pass --unchanged (if the rule meaning still holds) or --fact/--exception to update its wording", k)
 	}
-	var results []RuleOpResult
-	for _, k := range targets {
-		path := filepath.Join(p.memoryDir, k+".json")
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", k, err)
-		}
-		var r memoryRecord
-		if err := json.Unmarshal(raw, &r); err != nil || r.Scope != p.memoryID || r.Key != k {
-			return nil, fmt.Errorf("%s: invalid or wrong-scope rule file", k)
-		}
-		srcFile, ok := p.resolveRecordFile(r.SourceRepo, r.Source.File)
+	if newFact != "" && !validTextField(newFact, true) {
+		return RuleOpResult{}, errors.New("fact must be single-line and up to 512 bytes")
+	}
+	if newExc != "" && !validTextField(newExc, true) {
+		return RuleOpResult{}, errors.New("exception must be single-line and up to 512 bytes")
+	}
+	path := filepath.Join(p.memoryDir, k+".json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return RuleOpResult{}, fmt.Errorf("%s: %w", k, err)
+	}
+	var r memoryRecord
+	if err := json.Unmarshal(raw, &r); err != nil || r.Scope != p.memoryID || r.Key != k {
+		return RuleOpResult{}, fmt.Errorf("%s: invalid or wrong-scope rule file", k)
+	}
+	srcFile, ok := p.resolveRecordFile(r.SourceRepo, r.Source.File)
+	if !ok {
+		return RuleOpResult{}, fmt.Errorf("%s: cannot resolve source path", k)
+	}
+	newSrc, err := FileSHA256(srcFile)
+	if err != nil {
+		return RuleOpResult{}, fmt.Errorf("%s source: %w", k, err)
+	}
+	oldSrc := r.Source.SHA256
+	oldTest := r.Test.SHA256
+	oldFact := r.Fact
+	newTest := oldTest
+	if r.Test != (SourceCheck{}) {
+		testFile, ok := p.resolveRecordFile(r.TestRepo, r.Test.File)
 		if !ok {
-			return nil, fmt.Errorf("%s: cannot resolve source path", k)
+			return RuleOpResult{}, fmt.Errorf("%s: cannot resolve test path", k)
 		}
-		newSrc, err := FileSHA256(srcFile)
+		newTest, err = FileSHA256(testFile)
 		if err != nil {
-			return nil, fmt.Errorf("%s source: %w", k, err)
+			return RuleOpResult{}, fmt.Errorf("%s test: %w", k, err)
 		}
-		oldSrc := r.Source.SHA256
-		oldTest := r.Test.SHA256
-		newTest := oldTest
-		if r.Test != (SourceCheck{}) {
-			testFile, ok := p.resolveRecordFile(r.TestRepo, r.Test.File)
-			if !ok {
-				return nil, fmt.Errorf("%s: cannot resolve test path", k)
-			}
-			newTest, err = FileSHA256(testFile)
-			if err != nil {
-				return nil, fmt.Errorf("%s test: %w", k, err)
-			}
-		}
-		changed := !strings.EqualFold(oldSrc, newSrc) || !strings.EqualFold(oldTest, newTest)
-		if all && !changed {
-			continue
-		}
-		r.Source.SHA256 = newSrc
-		if r.Test != (SourceCheck{}) {
-			r.Test.SHA256 = newTest
-		}
-		r.Reviewed = time.Now().UTC().Format(time.RFC3339)
-		if err := writeJSONFile(path, r); err != nil {
-			return nil, err
-		}
-		status := r.Status
-		if status == "" {
-			status = "reviewed"
-		}
-		results = append(results, RuleOpResult{
-			Key:             k,
-			Status:          status,
-			File:            path,
-			SourceSHA256:    newSrc,
-			OldSourceSHA256: oldSrc,
-			TestSHA256:      newTest,
-			OldTestSHA256:   oldTest,
-			Changed:         changed,
-		})
 	}
-	return results, nil
+	if newFact != "" {
+		r.Fact = newFact
+	}
+	if newExc != "" {
+		r.Exception = newExc
+	}
+	changed := !strings.EqualFold(oldSrc, newSrc) || !strings.EqualFold(oldTest, newTest) || r.Fact != oldFact || newExc != ""
+	r.Source.SHA256 = newSrc
+	if r.Test != (SourceCheck{}) {
+		r.Test.SHA256 = newTest
+	}
+	r.Reviewed = time.Now().UTC().Format(time.RFC3339)
+	if err := writeJSONFile(path, r); err != nil {
+		return RuleOpResult{}, err
+	}
+	status := r.Status
+	if status == "" {
+		status = "reviewed"
+	}
+	return RuleOpResult{
+		Key:             k,
+		Status:          status,
+		File:            path,
+		Fact:            r.Fact,
+		OldFact:         oldFact,
+		SourceSHA256:    newSrc,
+		OldSourceSHA256: oldSrc,
+		TestSHA256:      newTest,
+		OldTestSHA256:   oldTest,
+		Changed:         changed,
+	}, nil
 }
 
 type SyncOptions struct {

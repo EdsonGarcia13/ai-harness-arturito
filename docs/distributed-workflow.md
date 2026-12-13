@@ -163,7 +163,9 @@ If another microservice added a new schema (`OrderCancelled.v1.avsc`) or modifie
 - Review the diff, update your notes/topology/rules, and explicitly accept the new state:
 
 ```sh
-harness rule refresh --profile ../my-project-harness/my-project.profile.json --all
+harness rule refresh orders.v1.outbox --profile ../my-project-harness/my-project.profile.json --unchanged
+# or if the rule behavior changed:
+# harness rule refresh orders.v1.outbox --profile ../my-project-harness/my-project.profile.json --fact "Updated rule wording"
 harness sync --profile ../my-project-harness/my-project.profile.json --accept
 ```
 

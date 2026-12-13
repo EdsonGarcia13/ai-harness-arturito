@@ -64,9 +64,9 @@ func TestAdaptiveRouting(t *testing.T) {
 	for _, s := range []string{"Check Kafka outbox", "orders.v2.retry", "Orders retry version 1.2", "Compara pedidos v1 y v2", "Replay orders"} {
 		expect(s, "mcp", 0)
 	}
-	for _, s := range []string{"Cambia los reintentos de pedidos", "Order retries", "ORDERS.V1.RETRY", "Reintentos de pedidos versión 1"} {
+	for _, s := range []string{"Cambia los reintentos de pedidos", "Order retries", "ORDERS.V1.RETRY", "Reintentos de pedidos versión 1", "Corrige un typo y cambia los reintentos de pedidos v1", "What is the order retry limit?"} {
 		if row := expect(s, "preload", 1).Facts[0]; row.Key != key || row.Fact != "Three attempts" {
-			t.Fatal(row)
+			t.Fatal(s, row)
 		}
 	}
 	put(t, test.File, "changed")

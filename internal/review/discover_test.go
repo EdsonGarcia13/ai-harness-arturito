@@ -121,3 +121,64 @@ func TestAddRepoLiquibaseMongoAndLegacyREST(t *testing.T) {
 		t.Fatal("expected Liquibase watch drift on new SQL changeset, got:", err)
 	}
 }
+
+func TestAddRepoPreservesPendingDriftAndCaseREST(t *testing.T) {
+	dir := t.TempDir()
+	ws := filepath.Join(dir, "harness")
+	initRep, err := InitProject(ws, "audit")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Register Alpha with a schema watch, then introduce unreviewed drift on Alpha.
+	alpha := filepath.Join(dir, "alpha")
+	if err := os.MkdirAll(filepath.Join(alpha, "schemas"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	alphaSchema := filepath.Join(alpha, "schemas", "OrderPlaced.v1.avsc")
+	put(t, alphaSchema, `{"type":"record","name":"OrderPlacedV1"}`)
+	if _, err := AddRepo(t.Context(), initRep.Profile, AddRepoInput{Path: alpha}); err != nil {
+		t.Fatal(err)
+	}
+	put(t, alphaSchema, `{"type":"record","name":"OrderPlacedV1","doc":"drifted"}`)
+
+	// Finding 6: Beta has mixed-case Controllers/ alongside SQL migrations.
+	beta := filepath.Join(dir, "beta")
+	for _, sub := range []string{"src/Controllers", "db/migrations"} {
+		if err := os.MkdirAll(filepath.Join(beta, sub), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctrlFile := filepath.Join(beta, "src", "Controllers", "OrderController.cs")
+	put(t, ctrlFile, "public class OrderController {}")
+	put(t, filepath.Join(beta, "db", "migrations", "001_init.sql"), "CREATE TABLE t(id INT);")
+
+	betaRep, err := AddRepo(t.Context(), initRep.Profile, AddRepoInput{Path: beta})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joinedSample := strings.Join(betaRep.WatchedSample, ",")
+	if !strings.Contains(joinedSample, "src/Controllers/OrderController.cs") || !strings.Contains(joinedSample, "db/migrations/001_init.sql") {
+		t.Fatal("expected both Controllers/ and SQL migrations in WatchedSample:", betaRep)
+	}
+
+	// Finding 2: Adding Beta MUST NOT clear Alpha's pending drift!
+	p, err := OpenProject(initRep.Profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if err := p.CheckSources(); err == nil || !strings.Contains(err.Error(), "alpha-contracts") {
+		t.Fatal("expected Alpha pending drift to remain blocked after adding Beta, got:", err)
+	}
+
+	// After restoring Alpha, editing Beta's mixed-case Controller MUST trigger drift!
+	put(t, alphaSchema, `{"type":"record","name":"OrderPlacedV1"}`)
+	if err := p.CheckSources(); err != nil {
+		t.Fatal("expected clean state after restoring Alpha:", err)
+	}
+	put(t, ctrlFile, "public class OrderController { /* changed */ }")
+	if err := p.CheckSources(); err == nil || !strings.Contains(err.Error(), "OrderController.cs") {
+		t.Fatal("expected case-preserving Controllers/ watch to catch edit, got:", err)
+	}
+}

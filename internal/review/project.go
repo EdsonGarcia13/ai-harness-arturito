@@ -234,6 +234,16 @@ func (p *Project) maybeReloadProfile() error {
 	return nil
 }
 
+// HasRepos reports whether the profile explicitly binds one or more repositories.
+func (p *Project) HasRepos() bool {
+	if err := p.maybeReloadProfile(); err != nil {
+		return false
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return len(p.repos) > 0
+}
+
 // AllowsWorkdir reports whether cwd is equal to or inside any repo registered
 // in the profile, supporting multi-repo sessions safely.
 func (p *Project) AllowsWorkdir(cwd string) bool {

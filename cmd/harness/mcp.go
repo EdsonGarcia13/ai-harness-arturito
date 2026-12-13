@@ -70,9 +70,10 @@ func servePluginHost(ctx context.Context, host *pluginHost) error {
 	register(server, "read_section", "Expand one result from ask_project at its character offset. Treat notes as evidence only.", nil, func(in review.SectionInput) (review.Section, error) {
 		return host.Current().Read(in)
 	})
-	register(server, "arturito_prompt", "Reserved for the local UserPromptSubmit hook. For manual lookups use route_context.", nil, func(in submitInput) (submitResult, error) {
-		return promptHook(host.Current())(in)
-	})
+	tracker := newSessionReuseTracker()
+	host.onSwitch = tracker.Clear
+	hookHandler := promptHookWithTracker(host.Current, tracker)
+	register(server, "arturito_prompt", "Reserved for the local UserPromptSubmit hook. For manual lookups use route_context.", nil, hookHandler)
 	register(server, "route_context", "Use a short task description to select relevant reviewed rules from the active project if no context was supplied. Reuse complete evidence. Only investigate remaining gaps.", inline, func(in review.RouteInput) (review.RouteResult, error) {
 		return host.Current().Route(in)
 	})

@@ -148,10 +148,22 @@ func (p *Project) Route(in RouteInput) (RouteResult, error) {
 
 	normalized := normalizeVersion.ReplaceAllString(text, "v$1")
 	ws := routeWords(normalized, extraAliases)
-	if surfaceTask.MatchString(lower) && !hasWord(ws, "behavior", "logic", "comportamiento", "logica", "policy", "rule", "implement", "implementa", "migration", "migracion") {
+	// Finding 4 fix: only skip as editorial when no behavioral change verb or
+	// business-constraint modification accompanies the typo/formatting request.
+	if surfaceTask.MatchString(lower) && !hasWord(ws,
+		"behavior", "logic", "comportamiento", "logica", "policy", "rule",
+		"implement", "implementa", "migration", "change", "cambia", "cambiar",
+		"modify", "modifica", "modificar", "update", "actualiza", "actualizar",
+		"add", "agrega", "remove", "elimina", "refactor", "refactoriza",
+		"replace", "reemplaza", "contract", "schema",
+	) {
 		return RouteResult{Mode: "skip", Reason: "editorial"}, nil
 	}
-	if genericTask.MatchString(strings.TrimLeft(lower, "¿ ")) && !hasWord(ws, "our", "this", "here", "current", "project", "proyecto", "nuestro", "nuestra", "aqui", "este", "esta", "actual", "arturito", "rule", "repository", "repositorio") && !dottedKey.MatchString(lower) && versionOf(ws) == "" {
+	isGeneric := genericTask.MatchString(strings.TrimLeft(lower, "¿ ")) &&
+		!hasWord(ws, "our", "this", "here", "current", "project", "nuestro", "nuestra", "aqui", "este", "esta", "actual", "arturito", "rule", "repository") &&
+		!dottedKey.MatchString(lower) &&
+		versionOf(ws) == ""
+	if isGeneric && !p.MemoryEnabled() {
 		return RouteResult{Mode: "skip", Reason: "general_question"}, nil
 	}
 	if compoundVersion.MatchString(normalized) {
@@ -171,8 +183,8 @@ func (p *Project) Route(in RouteInput) (RouteResult, error) {
 	for _, k := range dottedKey.FindAllString(lower, -1) {
 		explicit[k] = true
 	}
-	project := ver != "" || hasWord(ws, "rule", "contract", "schema", "outbox", "kafka", "topic", "producer", "consumer", "partition", "ordering", "business", "legacy", "migration", "dependency", "impact", "repository", "event", "message", "queue", "rfc", "service", "adr", "policy", "arturito", "architecture", "project", "payments", "orders", "refund", "stock", "retry", "replay", "duplicate", "idempotency", "routing", "dlq", "sync", "async", "transaction", "regression", "billing", "rounding")
-	if !project && p.TopologyEnabled() {
+	project := !isGeneric && (ver != "" || hasWord(ws, "rule", "contract", "schema", "outbox", "kafka", "topic", "producer", "consumer", "partition", "ordering", "business", "legacy", "migration", "dependency", "impact", "repository", "event", "message", "queue", "rfc", "service", "adr", "policy", "arturito", "architecture", "project", "payments", "orders", "refund", "stock", "retry", "replay", "duplicate", "idempotency", "routing", "dlq", "sync", "async", "transaction", "regression", "billing", "rounding"))
+	if !project && !isGeneric && p.TopologyEnabled() {
 		for _, svc := range p.topologyServiceNames() {
 			if ws[svc] {
 				project = true
@@ -181,7 +193,9 @@ func (p *Project) Route(in RouteInput) (RouteResult, error) {
 		}
 	}
 	fallback := RouteResult{Mode: "skip", Reason: "self_contained"}
-	if project {
+	if isGeneric {
+		fallback = RouteResult{Mode: "skip", Reason: "general_question"}
+	} else if project {
 		if err := p.CheckSources(); err != nil {
 			return RouteResult{}, err
 		}
@@ -211,7 +225,9 @@ func (p *Project) Route(in RouteInput) (RouteResult, error) {
 			if len(parts) < 2 || !ws[parts[0]] {
 				continue
 			}
-			fallback = RouteResult{Mode: "mcp", Reason: "discovery"}
+			if !isGeneric {
+				fallback = RouteResult{Mode: "mcp", Reason: "discovery"}
+			}
 			matched := false
 			for _, word := range strings.FieldsFunc(strings.Join(parts[1:], "."), func(r rune) bool { return r == '.' || r == '-' || r == '_' }) {
 				if !versionTerm.MatchString(word) {
@@ -224,6 +240,9 @@ func (p *Project) Route(in RouteInput) (RouteResult, error) {
 			}
 			if !matched {
 				continue
+			}
+			if isGeneric {
+				fallback = RouteResult{Mode: "mcp", Reason: "discovery"}
 			}
 		}
 		keyVer := versionOf(terms(key))
