@@ -178,6 +178,15 @@ func registerPluginUIApp(server *mcp.Server, host *pluginHost) {
 		out, err := host.LinkProfile(ctx, in)
 		return nil, out, err
 	})
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "arturito_app_add_repo",
+		Description: "App-only repository onboarding driven by the human operator in the Arturito UI (registers repo, auto-detects schema/Kafka watches, and updates topology).",
+		Annotations: &mcp.ToolAnnotations{OpenWorldHint: &closed},
+		Meta:        arturitoAppOnlyMeta(),
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in addRepoUIInput) (*mcp.CallToolResult, review.DashboardSnapshot, error) {
+		out, err := host.AddRepo(ctx, in)
+		return nil, out, err
+	})
 }
 
 func resolvePluginProfile(pluginData string) (string, error) {

@@ -283,6 +283,25 @@ func TestPluginDataMCPAppUI(t *testing.T) {
 	if !strings.Contains(string(cb), `"project_name":"orders-kafka"`) {
 		t.Fatal("expected live switch to orders-kafka:", string(cb))
 	}
+	// Auto-onboard a local microservice repo with schemas + Kafka listener via app-only AddRepo tool!
+	sampleRepo := filepath.Join(dir, "orders-svc")
+	if err := os.MkdirAll(filepath.Join(sampleRepo, "schemas"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sampleRepo, "schemas", "OrderPlaced.v1.avsc"), []byte(`{"type":"record","name":"OrderPlacedV1"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sampleRepo, "consumer.go"), []byte(`package orders; var _ = Subscribe("orders.events.v1")`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	repoRes, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "arturito_app_add_repo", Arguments: addRepoUIInput{Path: sampleRepo}})
+	if err != nil || repoRes.IsError {
+		t.Fatal("arturito_app_add_repo failed:", repoRes, err)
+	}
+	rb, _ := json.Marshal(repoRes.StructuredContent)
+	if !strings.Contains(string(rb), `"orders-svc"`) || !strings.Contains(string(rb), `"orders.events.v1"`) {
+		t.Fatal("expected auto-discovered repo and Kafka topic in dashboard:", string(rb))
+	}
 	// Switch back to default live without restarting MCP.
 	swRes, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "arturito_app_switch_profile", Arguments: switchProjectInput{Name: "default"}})
 	if err != nil || swRes.IsError {

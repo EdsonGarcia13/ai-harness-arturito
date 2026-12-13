@@ -36,6 +36,7 @@ type DashboardData = {
   services?: string[];
   events?: string[];
   topics?: string[];
+  repos?: string[];
 };
 
 type ImpactData = {
@@ -171,7 +172,7 @@ const root = document.getElementById("root")!;
 const app = new App({ name: "Arturito", version: "0.4.0" }, {});
 let lastDashboard: DashboardData | null = null;
 let canCallServer = false;
-let activePanel: "none" | "new" | "link" = "none";
+let activePanel: "none" | "new" | "link" | "repo" = "none";
 let panelError = "";
 
 function esc(s: unknown): string {
@@ -281,15 +282,30 @@ function renderDashboard(d: DashboardData): void {
             ${panelError ? `<div class="err-inline">${esc(panelError)}</div>` : ""}
           </div>`
         : "";
+    const repoForm =
+      activePanel === "repo"
+        ? `<div class="panel-box">
+            <div class="panel-row">
+              <input id="inp-repo-path" class="inp" type="text" placeholder="Full path to local repo (e.g. C:\\work\\orders-service)" />
+              <input id="inp-repo-name" class="inp inp-sm" type="text" placeholder="Short name (optional)" />
+              <button class="btn btn-primary" id="btn-repo-go">Add &amp; Auto-Scan</button>
+              <button class="btn" id="btn-panel-cancel">Cancel</button>
+            </div>
+            <div class="muted">Auto-registers the repo, detects language &amp; Kafka/schema watches, and adds a starter entry to topology.json.</div>
+            ${panelError ? `<div class="err-inline">${esc(panelError)}</div>` : ""}
+          </div>`
+        : "";
     switcherHtml = `
       <section class="switcher">
         <div class="switcher-bar">
           <label class="switcher-lbl" for="sel-project">Active Project</label>
           <select id="sel-project" class="sel">${options}</select>
           <button class="btn btn-primary" id="btn-new-proj">+ New Project</button>
+          <button class="btn btn-primary" id="btn-add-repo">+ Add Repo</button>
           <button class="btn" id="btn-link-proj">Link Profile</button>
         </div>
         ${newForm}
+        ${repoForm}
         ${linkForm}
       </section>
     `;
@@ -312,6 +328,9 @@ function renderDashboard(d: DashboardData): void {
     }
     <section class="sec">
       <div class="sec-title">Distributed Topology Explorer ${canCallServer ? "(click to trace blast radius)" : ""}</div>
+      <div class="chip-group"><span class="chip-lbl">Repos:</span> ${
+        d.repos?.length ? d.repos.map((r) => pill(r, "muted")).join(" ") : `<span class="muted">Click + Add Repo to connect a microservice</span>`
+      }</div>
       <div class="chip-group"><span class="chip-lbl">Services:</span> ${chips(d.services, "service")}</div>
       <div class="chip-group"><span class="chip-lbl">Events:</span> ${chips(d.events, "event")}</div>
       <div class="chip-group"><span class="chip-lbl">Topics:</span> ${chips(d.topics, "topic")}</div>
@@ -346,6 +365,35 @@ function renderDashboard(d: DashboardData): void {
     activePanel = activePanel === "new" ? "none" : "new";
     renderDashboard(d);
     document.getElementById("inp-proj-name")?.focus();
+  });
+  document.getElementById("btn-add-repo")?.addEventListener("click", () => {
+    panelError = "";
+    activePanel = activePanel === "repo" ? "none" : "repo";
+    renderDashboard(d);
+    document.getElementById("inp-repo-path")?.focus();
+  });
+  document.getElementById("btn-repo-go")?.addEventListener("click", async () => {
+    const path = (document.getElementById("inp-repo-path") as HTMLInputElement | null)?.value?.trim() || "";
+    const name = (document.getElementById("inp-repo-name") as HTMLInputElement | null)?.value?.trim() || "";
+    if (!path) {
+      panelError = "Paste the full path to a local repository directory.";
+      renderDashboard(d);
+      return;
+    }
+    try {
+      const res = await app.callServerTool({ name: "arturito_app_add_repo", arguments: { path, name } });
+      if (res.isError) {
+        panelError = extractToolError(res);
+        renderDashboard(d);
+        return;
+      }
+      panelError = "";
+      activePanel = "none";
+      renderPayload(res.structuredContent);
+    } catch (err) {
+      panelError = String(err);
+      renderDashboard(d);
+    }
   });
   document.getElementById("btn-link-proj")?.addEventListener("click", () => {
     panelError = "";

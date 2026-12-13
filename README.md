@@ -298,7 +298,8 @@ Both interfaces execute the exact same Go code in `internal/review`. Pick the mo
 
 | Command | What It Does |
 | --- | --- |
-| `harness init <dir> --name <id>` | Scaffolds a fresh isolated project profile, vault, topology, and memory scope |
+| `harness init <dir> --name <id> [--semantic]` | Scaffolds a fresh isolated project profile, vault, topology, and memory scope |
+| `harness repo add <path> --profile <file>` | Registers a local repo, auto-detects language & schema/Kafka watches, and adds a starter service to `topology.json` |
 | `harness rule add --profile <file> ...` | Computes SHA-256 hashes and saves `observed` (no test yet) or `reviewed` (source + test) rules |
 | `harness rule refresh [KEY \| --all]` | Refreshes SHA-256 digests and timestamps after operator diff review |
 | `harness sync --profile <file> [--fetch] [--accept]` | Checks multi-repo git freshness, `checks`, and glob `watches` (`added`/`modified`/`removed`) |

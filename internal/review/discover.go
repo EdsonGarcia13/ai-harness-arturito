@@ -1,0 +1,397 @@
+package review
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+type AddRepoInput struct {
+	Path        string
+	Name        string
+	Branch      string
+	MaxAgeHours int
+}
+
+type AddRepoReport struct {
+	Repo            string   `json:"repo"`
+	Path            string   `json:"path"`
+	Branch          string   `json:"branch,omitempty"`
+	Language        string   `json:"language,omitempty"`
+	WatchAdded      bool     `json:"watch_added"`
+	WatchName       string   `json:"watch_name,omitempty"`
+	WatchPatterns   []string `json:"watch_patterns,omitempty"`
+	WatchedFiles    int      `json:"watched_files,omitempty"`
+	DetectedSchemas []string `json:"detected_schemas,omitempty"`
+	DetectedTopics  []string `json:"detected_topics,omitempty"`
+	TopologyAdded   bool     `json:"topology_added"`
+}
+
+var (
+	kafkaListenerTopicRe = regexp.MustCompile(`(?i)topics?\s*=\s*(?:\{\s*)?"([a-zA-Z0-9._-]{3,120})"`)
+	kafkaYmlTopicRe      = regexp.MustCompile(`(?im)^\s*(?:topic|topics|dlq|dead[_-]?letter[_-]?topic)\s*:\s*["']?([a-zA-Z0-9._-]{3,120})["']?`)
+	kafkaCodeTopicRe     = regexp.MustCompile(`(?i)(?:Subscribe|Produce|Send|Topic)\s*\(?\s*["']([a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+){1,5})["']`)
+	avroNameRe           = regexp.MustCompile(`"name"\s*:\s*"([A-Za-z0-9_.-]{2,80})"`)
+	safeRepoNameRe       = regexp.MustCompile(`[^a-z0-9_-]+`)
+)
+
+// AddRepo registers a local microservice repository in the profile, auto-detects
+// its language, git tracking branch, contract/schema/Kafka watch patterns, and
+// baseline watch SHA-256 manifest, and adds a starter service entry to topology.json
+// without overwriting existing hand-curated entries.
+func AddRepo(ctx context.Context, profilePath string, in AddRepoInput) (AddRepoReport, error) {
+	p, err := OpenProject(profilePath)
+	if err != nil {
+		return AddRepoReport{}, err
+	}
+	defer p.Close()
+
+	rawPath := strings.TrimSpace(in.Path)
+	if rawPath == "" {
+		return AddRepoReport{}, errors.New("repository path is required")
+	}
+	absRepo, err := canonical(rawPath)
+	if err != nil {
+		return AddRepoReport{}, fmt.Errorf("cannot locate repository directory %q", rawPath)
+	}
+	info, err := os.Stat(absRepo)
+	if err != nil || !info.IsDir() {
+		return AddRepoReport{}, errors.New("repository path must be an existing directory")
+	}
+
+	name := normalizeRepoName(in.Name)
+	if name == "" {
+		name = normalizeRepoName(filepath.Base(absRepo))
+	}
+	if name == "" {
+		return AddRepoReport{}, errors.New("could not derive a valid repository name")
+	}
+
+	cfg, _, err := parseProfileFile(p.profilePath)
+	if err != nil {
+		return AddRepoReport{}, err
+	}
+	for _, existing := range cfg.Repos {
+		if strings.EqualFold(existing.Name, name) {
+			return AddRepoReport{}, fmt.Errorf("repo %q is already registered in this profile", name)
+		}
+	}
+
+	branch := strings.TrimSpace(in.Branch)
+	maxAge := in.MaxAgeHours
+	if branch == "" {
+		branch = detectGitTrackingBranch(ctx, absRepo)
+	}
+	if branch != "" && maxAge == 0 {
+		maxAge = 72
+	}
+
+	cfg.Repos = append(cfg.Repos, RepoConfig{
+		Name:        name,
+		Path:        absRepo,
+		Branch:      branch,
+		MaxAgeHours: maxAge,
+	})
+
+	disc := discoverRepoArtifacts(absRepo)
+	rep := AddRepoReport{
+		Repo:            name,
+		Path:            absRepo,
+		Branch:          branch,
+		Language:        disc.language,
+		DetectedSchemas: disc.schemas,
+		DetectedTopics:  disc.topics,
+	}
+
+	// Auto-create a glob watch only when contract/schema/event/Kafka files exist.
+	if len(disc.watchPatterns) > 0 {
+		watchName := name + "-contracts"
+		exists := false
+		for _, w := range cfg.Watches {
+			if strings.EqualFold(w.Name, watchName) {
+				exists = true
+				break
+			}
+		}
+		if !exists {
+			w := SourceWatch{
+				Name:         watchName,
+				Repo:         name,
+				Patterns:     disc.watchPatterns,
+				Exclude:      []string{"**/*_test.go", "**/*.test.*", "**/*.spec.*"},
+				resolvedRoot: absRepo,
+			}
+			diff := scanWatch(w)
+			if diff.Error == "" && diff.FileCount > 0 {
+				w.ManifestSHA256 = diff.Actual
+				w.Files = diff.scannedFile
+				w.resolvedRoot = ""
+				cfg.Watches = append(cfg.Watches, w)
+				rep.WatchAdded = true
+				rep.WatchName = watchName
+				rep.WatchPatterns = disc.watchPatterns
+				rep.WatchedFiles = diff.FileCount
+			}
+		}
+	}
+
+	if err := writeJSONFile(p.profilePath, cfg); err != nil {
+		return AddRepoReport{}, err
+	}
+
+	// Non-destructively add a starter service entry to topology.json if configured.
+	if p.TopologyEnabled() {
+		top, topErr := p.loadTopology()
+		if topErr == nil {
+			// Clean up untouched scaffold placeholder once real services are added.
+			if len(top.Services) == 1 {
+				if ex, ok := top.Services["example-service"]; ok && ex.Owner == "ReplaceMe" {
+					delete(top.Services, "example-service")
+				}
+			}
+			if _, exists := top.Services[name]; !exists {
+				spec := ServiceSpec{
+					Owner:          "TBD",
+					Repo:           name,
+					Language:       disc.language,
+					MigrationState: "legacy_sync",
+				}
+				if len(disc.topics) > 0 {
+					spec.MigrationState = "dual_write"
+					for i, topic := range disc.topics {
+						if i >= 8 {
+							break
+						}
+						evName := topic
+						if i < len(disc.eventNames) {
+							evName = disc.eventNames[i]
+						}
+						schemaPath := ""
+						if i < len(disc.schemas) {
+							schemaPath = disc.schemas[i]
+						}
+						spec.Produces = append(spec.Produces, EventEdge{
+							Topic:  topic,
+							Event:  evName,
+							Schema: schemaPath,
+						})
+					}
+				}
+				top.Services[name] = spec
+				if err := writeJSONFile(p.topologyPath, top); err == nil {
+					rep.TopologyAdded = true
+				}
+			}
+		}
+	}
+
+	// Refresh sync state so the newly registered repo starts with a clean baseline.
+	_, _ = SyncProject(ctx, p.profilePath, SyncOptions{Accept: true})
+	return rep, nil
+}
+
+func normalizeRepoName(raw string) string {
+	s := foldSpanish(strings.TrimSpace(raw))
+	s = safeRepoNameRe.ReplaceAllString(s, "-")
+	s = strings.Trim(s, "-_")
+	if len(s) > 48 {
+		s = s[:48]
+	}
+	return s
+}
+
+func detectGitTrackingBranch(ctx context.Context, repoDir string) string {
+	if _, err := exec.CommandContext(ctx, "git", "-C", repoDir, "rev-parse", "--git-dir").Output(); err != nil {
+		return ""
+	}
+	if out, err := exec.CommandContext(ctx, "git", "-C", repoDir, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").Output(); err == nil {
+		if ref := strings.TrimSpace(string(out)); ref != "" {
+			return ref
+		}
+	}
+	for _, cand := range []string{"origin/main", "origin/master"} {
+		if err := exec.CommandContext(ctx, "git", "-C", repoDir, "rev-parse", "--verify", "--quiet", cand).Run(); err == nil {
+			return cand
+		}
+	}
+	return ""
+}
+
+type repoDiscovery struct {
+	language      string
+	watchPatterns []string
+	schemas       []string
+	topics        []string
+	eventNames    []string
+}
+
+func discoverRepoArtifacts(repoRoot string) repoDiscovery {
+	var out repoDiscovery
+	patternSet := map[string]bool{}
+	topicSet := map[string]bool{}
+	eventSet := map[string]bool{}
+	langCounts := map[string]int{}
+	scanned := 0
+
+	_ = filepath.WalkDir(repoRoot, func(full string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if full == repoRoot {
+			return nil
+		}
+		name := d.Name()
+		lowerName := strings.ToLower(name)
+		if d.IsDir() {
+			if strings.HasPrefix(name, ".") || skipWatchDirs[lowerName] {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		scanned++
+		if scanned > 4000 {
+			return fs.SkipAll
+		}
+		rel, err := filepath.Rel(repoRoot, full)
+		if err != nil {
+			return nil
+		}
+		relSlash := filepath.ToSlash(rel)
+		lowerRel := strings.ToLower(relSlash)
+		ext := strings.ToLower(filepath.Ext(name))
+
+		// Language detection from manifests and source extensions.
+		switch lowerName {
+		case "go.mod":
+			langCounts["go"] += 20
+		case "pom.xml", "build.gradle", "build.gradle.kts":
+			langCounts["java"] += 20
+		case "package.json":
+			langCounts["typescript"] += 10
+		case "tsconfig.json":
+			langCounts["typescript"] += 20
+		case "pyproject.toml", "requirements.txt":
+			langCounts["python"] += 20
+		case "cargo.toml":
+			langCounts["rust"] += 20
+		case "composer.json":
+			langCounts["php"] += 20
+		}
+		switch ext {
+		case ".go":
+			langCounts["go"]++
+		case ".java":
+			langCounts["java"]++
+		case ".kt":
+			langCounts["kotlin"]++
+		case ".ts", ".tsx":
+			langCounts["typescript"]++
+		case ".js", ".mjs", ".cjs":
+			langCounts["javascript"]++
+		case ".py":
+			langCounts["python"]++
+		case ".cs":
+			langCounts["csharp"]++
+		case ".csproj":
+			langCounts["csharp"] += 20
+		}
+
+		// Contract / schema / Kafka pattern detection.
+		isSchema := false
+		switch ext {
+		case ".avsc":
+			patternSet["**/*.avsc"] = true
+			isSchema = true
+		case ".proto":
+			patternSet["**/*.proto"] = true
+			isSchema = true
+		}
+		if strings.Contains(lowerName, "asyncapi") && (ext == ".yaml" || ext == ".yml" || ext == ".json") {
+			patternSet["**/*asyncapi*"] = true
+			isSchema = true
+		}
+		if (strings.Contains(lowerName, "openapi") || strings.Contains(lowerName, "swagger")) && (ext == ".yaml" || ext == ".yml" || ext == ".json") {
+			patternSet["**/*openapi*"] = true
+			if strings.Contains(lowerName, "swagger") {
+				patternSet["**/*swagger*"] = true
+			}
+			isSchema = true
+		}
+		if isSchema && len(out.schemas) < 20 {
+			out.schemas = append(out.schemas, relSlash)
+		}
+
+		for _, dirHint := range []string{"kafka", "events", "schemas", "contracts", "consumers", "producers", "outbox"} {
+			if strings.Contains("/"+lowerRel, "/"+dirHint+"/") {
+				patternSet["**/"+dirHint+"/**/*"] = true
+			}
+		}
+
+		// Best-effort lightweight scan for Kafka topics and Avro event names in small files (< 128 KiB).
+		shouldInspect := isSchema || strings.Contains(lowerRel, "kafka") || strings.Contains(lowerRel, "consumer") ||
+			strings.Contains(lowerRel, "producer") || strings.Contains(lowerRel, "event") ||
+			strings.HasPrefix(lowerName, "application.") || lowerName == "config.yaml" || lowerName == "config.yml"
+		if shouldInspect && (ext == ".avsc" || ext == ".go" || ext == ".java" || ext == ".kt" || ext == ".ts" || ext == ".js" || ext == ".py" || ext == ".cs" || ext == ".yaml" || ext == ".yml" || ext == ".properties" || ext == ".json") {
+			if fi, e := d.Info(); e == nil && fi.Size() <= 128<<10 {
+				if raw, e := os.ReadFile(full); e == nil {
+					text := string(raw)
+					if ext == ".avsc" {
+						if m := avroNameRe.FindStringSubmatch(text); len(m) == 2 {
+							eventSet[m[1]] = true
+						}
+					}
+					for _, re := range []*regexp.Regexp{kafkaListenerTopicRe, kafkaYmlTopicRe, kafkaCodeTopicRe} {
+						for _, m := range re.FindAllStringSubmatch(text, 8) {
+							if len(m) == 2 && isLikelyKafkaTopic(m[1]) {
+								topicSet[m[1]] = true
+							}
+						}
+					}
+				}
+			}
+		}
+		return nil
+	})
+
+	// Pick dominant language.
+	bestLang, bestScore := "", 0
+	for lang, score := range langCounts {
+		if score > bestScore || (score == bestScore && lang < bestLang) {
+			bestLang, bestScore = lang, score
+		}
+	}
+	out.language = bestLang
+
+	for pat := range patternSet {
+		out.watchPatterns = append(out.watchPatterns, pat)
+	}
+	sort.Strings(out.watchPatterns)
+	sort.Strings(out.schemas)
+	for tp := range topicSet {
+		out.topics = append(out.topics, tp)
+	}
+	sort.Strings(out.topics)
+	for ev := range eventSet {
+		out.eventNames = append(out.eventNames, ev)
+	}
+	sort.Strings(out.eventNames)
+	return out
+}
+
+func isLikelyKafkaTopic(s string) bool {
+	ls := strings.ToLower(s)
+	if len(ls) < 3 || strings.HasPrefix(ls, "http") || strings.Contains(ls, "localhost") || strings.HasSuffix(ls, ".json") || strings.HasSuffix(ls, ".yaml") || strings.HasSuffix(ls, ".go") || strings.HasSuffix(ls, ".java") {
+		return false
+	}
+	return strings.ContainsAny(ls, ".-_")
+}

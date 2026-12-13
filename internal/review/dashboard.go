@@ -35,6 +35,7 @@ type DashboardSnapshot struct {
 	Services          []string       `json:"services,omitempty"`
 	Events            []string       `json:"events,omitempty"`
 	Topics            []string       `json:"topics,omitempty"`
+	Repos             []string       `json:"repos,omitempty"`
 }
 
 func (p *Project) ProjectName() string {
@@ -106,5 +107,11 @@ func (p *Project) Dashboard(ctx context.Context) (DashboardSnapshot, error) {
 			sort.Strings(snap.Topics)
 		}
 	}
+	p.mu.RLock()
+	for name := range p.repos {
+		snap.Repos = append(snap.Repos, name)
+	}
+	p.mu.RUnlock()
+	sort.Strings(snap.Repos)
 	return snap, nil
 }

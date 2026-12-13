@@ -208,7 +208,28 @@ glob schema watches, Kafka blast-radius tracing, and read-only MCP tools.`,
 	ruleRefreshCmd.Flags().BoolVar(&refreshAll, "all", false, "Refresh all stale rules whose source or test files changed")
 	ruleCmd.AddCommand(ruleAddCmd, ruleRefreshCmd)
 
-	root.AddCommand(ask, index, recall, route, impact, initCmd, syncCmd, doctorCmd, ruleCmd)
+	repoCmd := &cobra.Command{Use: "repo", Short: "Operator-only commands to register local microservice repositories"}
+	var repoName, repoBranch string
+	var repoMaxAge int
+	repoAddCmd := &cobra.Command{Use: "add PATH", Short: "Register a local repo, auto-detect schema/Kafka watches, and add a starter service to topology", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if vault != "" || profile == "" {
+				return fmt.Errorf("use --profile alone to select a project")
+			}
+			out, err := review.AddRepo(cmd.Context(), profile, review.AddRepoInput{
+				Path:        args[0],
+				Name:        repoName,
+				Branch:      repoBranch,
+				MaxAgeHours: repoMaxAge,
+			})
+			return write(cmd, out, err)
+		}}
+	repoAddCmd.Flags().StringVar(&repoName, "name", "", "Optional short name for the repository (defaults to directory name)")
+	repoAddCmd.Flags().StringVar(&repoBranch, "branch", "", "Optional remote tracking branch (auto-detected if git repo)")
+	repoAddCmd.Flags().IntVar(&repoMaxAge, "max-age-hours", 0, "Optional sync TTL in hours (defaults to 72 when git branch detected)")
+	repoCmd.AddCommand(repoAddCmd)
+
+	root.AddCommand(ask, index, recall, route, impact, initCmd, syncCmd, doctorCmd, ruleCmd, repoCmd)
 	root.AddCommand(&cobra.Command{
 		Use:   "about",
 		Short: "Meet Arturito (local plug-in diagnostics bot)",
@@ -290,7 +311,7 @@ Quick start:
 				return write(cmd, out, err)
 			})
 		}}
-	for _, sub := range []*cobra.Command{ask, index, read, server, recall, route, impact, syncCmd, doctorCmd, ruleAddCmd, ruleRefreshCmd} {
+	for _, sub := range []*cobra.Command{ask, index, read, server, recall, route, impact, syncCmd, doctorCmd, ruleAddCmd, ruleRefreshCmd, repoAddCmd} {
 		sub.Flags().StringVar(&profile, "profile", "", "Trusted local project JSON outside the vault")
 	}
 	for _, sub := range []*cobra.Command{find, read, server, semantic} {

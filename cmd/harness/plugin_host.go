@@ -273,3 +273,24 @@ func (h *pluginHost) LinkProfile(ctx context.Context, in linkProfileInput) (revi
 	_ = os.WriteFile(h.activePtrPath(), []byte(p.ProfilePath()+"\n"), 0600)
 	return h.Dashboard(ctx)
 }
+
+type addRepoUIInput struct {
+	Path   string `json:"path"`
+	Name   string `json:"name,omitempty"`
+	Branch string `json:"branch,omitempty"`
+}
+
+func (h *pluginHost) AddRepo(ctx context.Context, in addRepoUIInput) (review.DashboardSnapshot, error) {
+	cur := h.Current()
+	if cur == nil {
+		return review.DashboardSnapshot{}, errors.New("no active project")
+	}
+	if _, err := review.AddRepo(ctx, cur.ProfilePath(), review.AddRepoInput{
+		Path:   in.Path,
+		Name:   in.Name,
+		Branch: in.Branch,
+	}); err != nil {
+		return review.DashboardSnapshot{}, err
+	}
+	return h.Dashboard(ctx)
+}
