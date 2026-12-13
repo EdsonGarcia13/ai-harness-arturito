@@ -3,6 +3,7 @@ package main
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
 	"reflect"
@@ -118,28 +119,47 @@ func evaluate(c *review.Catalog, cases []scenario) (report, error) {
 	return r, nil
 }
 
-func run() error {
-	c, err := review.Load()
-	if err != nil {
-		return err
-	}
-	r, err := evaluate(c, suite())
-	if err != nil {
-		return err
-	}
+func run(suiteName string) error {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
-	if err := enc.Encode(r); err != nil {
-		return err
+	switch suiteName {
+	case "checkout-v1":
+		c, err := review.Load()
+		if err != nil {
+			return err
+		}
+		r, err := evaluate(c, suite())
+		if err != nil {
+			return err
+		}
+		if err := enc.Encode(r); err != nil {
+			return err
+		}
+		if r.Failed > 0 {
+			return fmt.Errorf("%d failed case(s)", r.Failed)
+		}
+		return nil
+	case "project-security-v1":
+		r, err := evaluateProjectSecurity()
+		if err != nil {
+			return err
+		}
+		if err := enc.Encode(r); err != nil {
+			return err
+		}
+		if r.Failed > 0 {
+			return fmt.Errorf("%d failed case(s)", r.Failed)
+		}
+		return nil
+	default:
+		return fmt.Errorf("unknown eval suite %q (use checkout-v1 or project-security-v1)", suiteName)
 	}
-	if r.Failed > 0 {
-		return fmt.Errorf("%d failed case(s)", r.Failed)
-	}
-	return nil
 }
 
 func main() {
-	if err := run(); err != nil {
+	suiteName := flag.String("suite", "checkout-v1", "Evaluation suite to run: checkout-v1 or project-security-v1")
+	flag.Parse()
+	if err := run(*suiteName); err != nil {
 		fmt.Fprintln(os.Stderr, "eval:", err)
 		os.Exit(1)
 	}

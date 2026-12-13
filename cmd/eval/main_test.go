@@ -71,3 +71,13 @@ func TestSuite(t *testing.T) {
 		t.Fatalf("missed disagreement: %+v", r)
 	}
 }
+
+func TestProjectSecuritySuite(t *testing.T) {
+	r, err := evaluateProjectSecurity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Failed != 0 || r.Passed != 6 {
+		t.Fatalf("project-security-v1 failed: %+v", r)
+	}
+}

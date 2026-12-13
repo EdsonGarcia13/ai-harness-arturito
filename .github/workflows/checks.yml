@@ -16,8 +16,12 @@ jobs:
       - run: go mod verify
       - run: test -z "$(gofmt -l cmd internal)"
       - run: go vet ./...
-      - run: go test -v ./...
+      - run: go test -race -v ./...
       - name: Evaluate synthetic checkout cases offline
         env:
           GOPROXY: "off"
         run: go run ./cmd/eval
+      - name: Evaluate project security and anti-drift invariants offline
+        env:
+          GOPROXY: "off"
+        run: go run ./cmd/eval -suite project-security-v1
