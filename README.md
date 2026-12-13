@@ -13,7 +13,7 @@
 [![Local-First](https://img.shields.io/badge/mode-local--first%20%7C%20zero--cloud-14B8A6)](docs/distributed-workflow.md)
 [![MIT License](https://img.shields.io/badge/license-MIT-22C55E.svg)](LICENSE)
 
-[Why Arturito](#-why-arturito) · [How It Works](#-how-it-works) · [Drift Protection](#-how-arturito-prevents-stale-context) · [5-Min Quickstart](#-5-minute-quickstart) · [CLI & MCP](#-cli--mcp-reference) · [Playbooks](#-reusable-migration-playbooks) · [Offline Demo](#-try-the-offline-one-cent-demo)
+[Why Arturito](#-why-arturito) · [How It Works](#-how-it-works) · [Drift Protection](#-how-arturito-prevents-stale-context) · [Installation](#-installation) · [5-Min Quickstart](#-5-minute-quickstart) · [CLI vs MCP](#-cli-first-vs-mcp-saving-tokens) · [Playbooks](#-reusable-migration-playbooks) · [Offline Demo](#-try-the-offline-one-cent-demo)
 
 </div>
 
@@ -122,35 +122,108 @@ flowchart LR
 
 ---
 
-## 🚀 5-Minute Quickstart
+## 📦 Installation
 
-Requires **Go 1.26+** (zero Python, database, or API keys needed in default pure-Go mode).
+### What do you actually need?
 
-### 1. Build Arturito once
+Arturito works out of the box as a **single pure-Go binary** (`"model": "none"`). You do **not** need Obsidian, a separate SQLite install, Python, or local LLMs to start using it on real projects.
+
+| Component | Required? | Purpose |
+| --- | --- | --- |
+| **Go 1.26+** | **Required** | Builds the `harness` binary (`exact`, `keywords`, `route`, `recall`, `impact`, `sync`, `doctor`, and `mcp`) |
+| **Git** | Optional *(recommended)* | Enables `harness sync --fetch` to check remote drift across microservice repos |
+| **Obsidian** | Optional | Friendly UI for browsing/editing your `vault/` Markdown folder — plain `.md` files work in any editor with **no Obsidian plugin required** |
+| **SQLite** | **Not needed separately** | Unused in pure-Go mode (`"model": "none"`). When using local embeddings, Python's built-in `sqlite3` library handles the vector cache automatically |
+| **Python 3.11+ & EmbeddingGemma 2** | Optional | Only needed if you want local conceptual/bilingual semantic search over large prose vaults (`"model": "gemma2"`) |
+
+### Install the core binary (Recommended)
+
+**Option A — Clone and build locally:**
 ```powershell
-# Windows
+# Windows (PowerShell)
+git clone https://github.com/EdsonGarcia13/ai-harness-arturito.git
+cd ai-harness-arturito
 go build -o bin/harness.exe ./cmd/harness
 .\bin\harness.exe about
 ```
 ```sh
 # macOS / Linux
+git clone https://github.com/EdsonGarcia13/ai-harness-arturito.git
+cd ai-harness-arturito
 go build -o bin/harness ./cmd/harness
 ./bin/harness about
 ```
 
-### 2. Scaffold an isolated project workspace (outside Git)
+**Option B — Install globally into `$GOPATH/bin` (`harness` available in any folder):**
+```sh
+go install github.com/EdsonGarcia13/ai-harness-arturito/cmd/harness@latest
+harness about
+```
+
+### Optional add-ons
+
+<details>
+<summary><strong>Optional 1: Using Obsidian with your project vault</strong></summary>
+
+1. Install [Obsidian](https://obsidian.md/) (optional — VS Code or any Markdown editor works identically).
+2. Run `harness init ../my-project-harness --name my-project`.
+3. In Obsidian, choose **Open folder as vault** and select `../my-project-harness/vault`.
+4. No Obsidian plugin, cloud sync, or database is needed. Arturito ignores `.obsidian/`, `Attachments/`, and `Adjuntos/` automatically.
+
+</details>
+
+<details>
+<summary><strong>Optional 2: Local Semantic Search with EmbeddingGemma 2 (Python + ONNX + built-in SQLite)</strong></summary>
+
+Pure-Go mode (`"model": "none"`) already covers exact event headings (`--exact`), fast term search (`--keywords`), SHA-256 rules (`recall`), smart routing (`route`), and Kafka blast-radius tracing (`impact`). Add EmbeddingGemma 2 only if you want conceptual/bilingual search across a large prose vault:
+
+1. **Install Python 3.11+** (tested on **Python 3.12**; `sqlite3` is already included in the Python standard library — no separate SQLite install needed).
+2. **Create a trusted model directory** outside your vault and Git repo (for example `C:\arturito-models` or `~/arturito-models`), and install the pinned runtime dependencies into its `packages` folder:
+   ```sh
+   mkdir -p ~/arturito-models/gemma2 ~/arturito-models/packages
+   python -m pip install --target ~/arturito-models/packages numpy==2.3.5 onnxruntime==1.23.2 tokenizers==0.22.1
+   ```
+3. **Download the 3 pinned ONNX files** from the [EmbeddingGemma 2 ONNX export](https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/tree/daa72c51243991dfcaf9f9137d2c573d8f7790c0) and place them directly inside `~/arturito-models/gemma2/`:
+   - `tokenizer.json`
+   - `model_quantized.onnx` *(from `onnx/model_quantized.onnx`)*
+   - `model_quantized.onnx_data` *(from `onnx/model_quantized.onnx_data`)*
+
+   *(Arturito verifies the exact SHA-256 hash of all three files before running inference.)*
+4. **Set the two environment variables** in your shell or MCP client config:
+   ```powershell
+   # Windows (PowerShell)
+   $env:ARTURITO_PYTHON = (Get-Command python).Source
+   $env:ARTURITO_MODEL_DIR = "C:\arturito-models"
+   ```
+   ```sh
+   # macOS / Linux
+   export ARTURITO_PYTHON="$(which python3)"
+   export ARTURITO_MODEL_DIR="$HOME/arturito-models"
+   ```
+5. **Enable in your profile:** set `"model": "gemma2"` and `"cache": true` in `my-project.profile.json`, then warm the local SQLite vector cache:
+   ```sh
+   harness index --profile ../my-project-harness/my-project.profile.json
+   ```
+
+</details>
+
+---
+
+## 🚀 5-Minute Quickstart
+
+### 1. Scaffold an isolated project workspace (outside Git)
 ```sh
 ./bin/harness init ../my-project-harness --name my-project
 ```
 This creates `my-project.profile.json` (`"model": "none"`), `topology.json`, `vault/`, and `memory/<scope>/approved/`.
 
-### 3. Register your microservice repos & schema watches
+### 2. Register your microservice repos & schema watches
 Add `repos`, `watches`, and custom domain `aliases` to `my-project.profile.json`, then capture the baseline:
 ```sh
 ./bin/harness sync --profile ../my-project-harness/my-project.profile.json --accept
 ```
 
-### 4. Capture legacy rules & trace Kafka blast radius
+### 3. Capture legacy rules & trace Kafka blast radius
 ```sh
 # Record a legacy rule before a test exists (status = "observed", flags needs_test=true)
 ./bin/harness rule add --profile ../my-project-harness/my-project.profile.json \
@@ -167,12 +240,24 @@ Add `repos`, `watches`, and custom domain `aliases` to `my-project.profile.json`
 ./bin/harness doctor --profile ../my-project-harness/my-project.profile.json
 ```
 
-### 5. Connect to your AI coding agent over MCP (or invoke via CLI + Skills)
-Configure your MCP client to launch the binary over stdio:
-- **Command:** absolute path to `bin/harness` (or `bin/harness.exe`)
-- **Args:** `mcp --profile /absolute/path/to/my-project.profile.json`
+### 4. Plug into your AI coding agent (CLI-first or MCP)
+- **CLI + Skills (lowest token cost):** Copy `.agents/skills/` into your workspace and let the agent run `harness` commands in the terminal only when unresolved rules or cross-service dependencies matter — **0 permanent MCP tool-schema tokens** on routine turns.
+- **MCP over stdio (when you want native tool calls or prompt hook):** Configure your MCP client with:
+  - **Command:** absolute path to `bin/harness` (or `bin/harness.exe`)
+  - **Args:** `mcp --profile /absolute/path/to/my-project.profile.json`
 
 📖 **Full step-by-step guide:** [docs/distributed-workflow.md](docs/distributed-workflow.md) · [docs/usage.md](docs/usage.md)
+
+---
+
+## ⚡ CLI-First vs. MCP (Saving Tokens)
+
+Both interfaces execute the exact same Go code in `internal/review`. Pick the mode that fits your token budget:
+
+| Mode | Token Profile | Best For |
+| --- | --- | --- |
+| **CLI + Skills only** | **Zero idle overhead** — no MCP tool schemas sent on routine turns; compact JSON output only when called | Day-to-day coding where most edits are local and you only query Arturito before touching legacy boundaries or Kafka contracts |
+| **MCP (`--profile`)** | Small tool schema per turn; `route_context` / `arturito_prompt` skips trivial prompts and preloads up to 4 verified rules in 1 step | Heavy multi-repo migrations or clients without shell access where native structured tool calls & automatic prompt-hook preloading shine |
 
 ---
 
@@ -231,17 +316,6 @@ go run ./cmd/eval                   # 13 synthetic scenarios, 14 scripted calls
 - **Contract/doc drift protection:** `policy.md` is generated from `policy.json` (`go generate ./internal/review`). If prose and executable rule disagree, the binary refuses to start.
 - **Standalone Markdown vault mode:** Run `harness find "Retries" --vault <folder>` and `harness read <ref> --vault <folder>` (or `harness mcp --vault <folder>`).
 - **MCP demo mode:** Launch `harness mcp` with no `--profile` to expose `search_knowledge`, `trace_dependencies`, and `review_refund`.
-
-</details>
-
-<details>
-<summary><strong>Optional: Local Semantic Search with EmbeddingGemma 2 (Python + ONNX)</strong></summary>
-
-Pure-Go keyword + exact lookups (`"model": "none"`) require zero Python. If you want local conceptual/bilingual search over larger Markdown vaults:
-
-1. Set `ARTURITO_PYTHON` to an absolute Python 3.11+ executable with SQLite (tested on Python 3.12 with NumPy 2.3.5, ONNX Runtime 1.23.2, tokenizers 0.22.1).
-2. Set `ARTURITO_MODEL_DIR` to a trusted absolute directory containing `gemma2/tokenizer.json`, `gemma2/model_quantized.onnx`, and `gemma2/model_quantized.onnx_data` from the [pinned ONNX export](https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/tree/daa72c51243991dfcaf9f9137d2c573d8f7790c0). Asset SHA-256 hashes are verified before inference.
-3. Set `"model": "gemma2"` and `"cache": true` in your profile, then optionally warm vectors with `harness index --profile <file>`.
 
 </details>
 
