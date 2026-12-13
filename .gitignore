@@ -1,5 +1,6 @@
 /bin/
 /harness
+ui-src/node_modules/
 *.exe
 *.test
 *.out

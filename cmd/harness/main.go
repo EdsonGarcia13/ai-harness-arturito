@@ -261,16 +261,32 @@ Quick start:
 			})
 		}}
 	read.Flags().IntVar(&offset, "offset", 0, "Character offset from next_offset")
+	var mcpUI bool
+	var pluginData string
 	server := &cobra.Command{Use: "mcp", Short: "Serve read-only MCP tools over stdin/stdout", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if strings.TrimSpace(pluginData) != "" {
+				resolved, err := resolvePluginProfile(pluginData)
+				if err != nil {
+					return err
+				}
+				p, err := review.OpenProject(resolved)
+				if err != nil {
+					return err
+				}
+				defer p.Close()
+				return serveProject(cmd.Context(), p, true)
+			}
 			if cmd.Flags().Changed("profile") {
-				return withProject(func(p *review.Project) error { return serveProject(cmd.Context(), p) })
+				return withProject(func(p *review.Project) error { return serveProject(cmd.Context(), p, mcpUI) })
 			}
 			if vault == "" {
 				return serve(cmd.Context(), c, nil)
 			}
 			return withNotes(func(notes review.Notes) error { return serve(cmd.Context(), c, &notes) })
 		}}
+	server.Flags().BoolVar(&mcpUI, "ui", false, "Enable Arturito MCP App inline cards and interactive side-pane/sidebar dashboard")
+	server.Flags().StringVar(&pluginData, "plugin-data", "", "Plugin data directory (auto-initializes default profile or uses ARTURITO_PROFILE / active-profile.txt, with UI enabled)")
 	semantic := &cobra.Command{Use: "semantic QUERY", Short: "Rank sections by local multilingual embeddings", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return withNotes(func(notes review.Notes) error {

@@ -1,0 +1,74 @@
+package review
+
+import (
+	"context"
+	"sort"
+)
+
+// DashboardSnapshot supplies a compact, read-only health and topology overview
+// for the Arturito MCP App dashboard (inline, side pane, and sidebar views).
+type DashboardSnapshot struct {
+	Kind              string      `json:"kind"`
+	Profile           string      `json:"profile"`
+	Healthy           bool        `json:"healthy"`
+	ReviewedRules     int         `json:"reviewed_rules"`
+	ObservedRules     []string    `json:"observed_rules,omitempty"`
+	StaleRules        []string    `json:"stale_rules,omitempty"`
+	UnverifiedRules   []string    `json:"unverified_rules,omitempty"`
+	DriftedChecks     []CheckDiff `json:"drifted_checks,omitempty"`
+	DriftedWatches    []WatchDiff `json:"drifted_watches,omitempty"`
+	DuplicateHeadings []string    `json:"duplicate_headings,omitempty"`
+	TopologyIssues    []string    `json:"topology_issues,omitempty"`
+	Services          []string    `json:"services,omitempty"`
+	Events            []string    `json:"events,omitempty"`
+	Topics            []string    `json:"topics,omitempty"`
+}
+
+func (p *Project) Dashboard(ctx context.Context) (DashboardSnapshot, error) {
+	if err := p.maybeReloadProfile(); err != nil {
+		return DashboardSnapshot{}, err
+	}
+	doc, err := DoctorProject(ctx, p.profilePath)
+	if err != nil {
+		return DashboardSnapshot{}, err
+	}
+	snap := DashboardSnapshot{
+		Kind:              "dashboard",
+		Profile:           p.profilePath,
+		Healthy:           doc.Healthy,
+		ReviewedRules:     doc.ReviewedRules,
+		ObservedRules:     doc.ObservedRules,
+		StaleRules:        doc.StaleRules,
+		UnverifiedRules:   doc.UnverifiedRules,
+		DriftedChecks:     doc.DriftedChecks,
+		DriftedWatches:    doc.DriftedWatches,
+		DuplicateHeadings: doc.DuplicateHeadings,
+		TopologyIssues:    doc.TopologyIssues,
+	}
+	if p.TopologyEnabled() {
+		if top, err := p.loadTopology(); err == nil {
+			snap.Services = sortedServiceNames(top.Services)
+			eventSet := map[string]bool{}
+			topicSet := map[string]bool{}
+			for _, svc := range top.Services {
+				for _, e := range svc.Produces {
+					eventSet[e.Event] = true
+					topicSet[e.Topic] = true
+				}
+				for _, c := range svc.Consumes {
+					eventSet[c.Event] = true
+					topicSet[c.Topic] = true
+				}
+			}
+			for ev := range eventSet {
+				snap.Events = append(snap.Events, ev)
+			}
+			for tp := range topicSet {
+				snap.Topics = append(snap.Topics, tp)
+			}
+			sort.Strings(snap.Events)
+			sort.Strings(snap.Topics)
+		}
+	}
+	return snap, nil
+}

@@ -242,3 +242,36 @@ func mustJSON(t *testing.T, v any) string {
 	}
 	return string(b)
 }
+
+func TestPluginDataMCPAppUI(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "harness.exe")
+	if b, err := exec.CommandContext(ctx, "go", "build", "-o", exe, ".").CombinedOutput(); err != nil {
+		t.Fatal(err, string(b))
+	}
+	pluginData := filepath.Join(dir, "plugin-data")
+	client := mcp.NewClient(&mcp.Implementation{Name: "ui-check", Version: "1"}, nil)
+	sess, err := client.Connect(ctx, &mcp.CommandTransport{Command: exec.CommandContext(ctx, exe, "mcp", "--plugin-data", pluginData)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+
+	resList, err := sess.ListResources(ctx, nil)
+	if err != nil || len(resList.Resources) != 1 || resList.Resources[0].URI != arturitoAppURI || resList.Resources[0].MIMEType != arturitoAppMIME {
+		t.Fatal("unexpected MCP App resources:", resList, err)
+	}
+	readRes, err := sess.ReadResource(ctx, &mcp.ReadResourceParams{URI: arturitoAppURI})
+	if err != nil || len(readRes.Contents) != 1 || !strings.Contains(readRes.Contents[0].Text, "<!doctype html>") {
+		t.Fatal("unexpected MCP App HTML resource:", readRes, err)
+	}
+	dashRes, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "arturito_dashboard", Arguments: map[string]any{}})
+	if err != nil || dashRes.IsError {
+		t.Fatal("arturito_dashboard failed:", dashRes, err)
+	}
+	b, _ := json.Marshal(dashRes.StructuredContent)
+	if !strings.Contains(string(b), `"kind":"dashboard"`) || !strings.Contains(string(b), `"healthy":true`) {
+		t.Fatal("unexpected dashboard payload:", string(b))
+	}
+}

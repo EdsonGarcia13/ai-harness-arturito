@@ -1,0 +1,18 @@
+{
+  "name": "arturito",
+  "displayName": "Arturito",
+  "version": "0.4.0",
+  "description": "Local bilingual (EN/ES) plug-in engineering bot for legacy & distributed systems: SHA-256-verified rules, Kafka blast-radius tracing, glob schema drift checks, and interactive status cards.",
+  "logo": "assets/logo.jpg",
+  "suggestedPrompts": [
+    "Open the Arturito dashboard to inspect project health, drift alerts, and Kafka topology",
+    "Trace the distributed blast radius and EDA risks before changing a microservice or Kafka event",
+    "Analiza este módulo legacy, extrae reglas ocultas y propón tests de caracterización antes de refactorizar"
+  ],
+  "author": {
+    "name": "EdsonGarcia13",
+    "url": "https://github.com/EdsonGarcia13"
+  },
+  "homepage": "https://github.com/EdsonGarcia13/ai-harness-arturito",
+  "repository": "https://github.com/EdsonGarcia13/ai-harness-arturito"
+}

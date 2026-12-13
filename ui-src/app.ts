@@ -1,0 +1,512 @@
+import {
+  App,
+  applyDocumentTheme,
+  applyHostStyleVariables,
+} from "@modelcontextprotocol/ext-apps";
+
+type DashboardData = {
+  kind: "dashboard";
+  profile: string;
+  healthy: boolean;
+  reviewed_rules: number;
+  observed_rules?: string[];
+  stale_rules?: string[];
+  unverified_rules?: string[];
+  drifted_checks?: Array<{ name: string; file: string; error?: string }>;
+  drifted_watches?: Array<{
+    name: string;
+    added?: string[];
+    modified?: string[];
+    removed?: string[];
+    error?: string;
+  }>;
+  duplicate_headings?: string[];
+  topology_issues?: string[];
+  services?: string[];
+  events?: string[];
+  topics?: string[];
+};
+
+type ImpactData = {
+  kind: "service" | "event" | "topic";
+  target: string;
+  owner?: string;
+  repo?: string;
+  language?: string;
+  migration_state?: string;
+  external_refs?: string[];
+  sync_downstream?: Array<{
+    path: string[];
+    owner: string;
+    protocol?: string;
+    endpoint?: string;
+    migration_state?: string;
+    replaced_by_event?: string;
+  }>;
+  sync_upstream?: Array<{
+    service: string;
+    owner: string;
+    protocol?: string;
+    endpoint?: string;
+    migration_state?: string;
+    replaced_by_event?: string;
+  }>;
+  produces?: Array<{
+    topic: string;
+    event: string;
+    partition_key?: string;
+    outbox?: boolean;
+    consumers?: Array<{
+      service: string;
+      consumer_group?: string;
+      idempotency_key?: string;
+      dlq?: string;
+    }>;
+  }>;
+  consumes?: Array<{
+    topic: string;
+    event: string;
+    consumer_group?: string;
+    idempotency_key?: string;
+    dlq?: string;
+    producers?: Array<{ service: string; outbox?: boolean }>;
+  }>;
+  producers?: Array<{
+    service: string;
+    owner: string;
+    topic: string;
+    event: string;
+    partition_key?: string;
+    outbox?: boolean;
+  }>;
+  consumers?: Array<{
+    service: string;
+    owner: string;
+    topic: string;
+    event: string;
+    consumer_group?: string;
+    idempotency_key?: string;
+    dlq?: string;
+  }>;
+  replaced_sync_calls?: Array<{
+    service: string;
+    endpoint?: string;
+    migration_state?: string;
+  }>;
+  rules?: Array<{
+    key: string;
+    state: string;
+    fact?: string;
+    exception?: string;
+    needs_test?: boolean;
+  }>;
+  warnings?: string[];
+};
+
+type RouteOrRecallData = {
+  mode?: string;
+  reason?: string;
+  facts?: Array<{
+    key: string;
+    state: string;
+    fact?: string;
+    exception?: string;
+    source?: string;
+    test?: string;
+    needs_test?: boolean;
+    refs?: string;
+  }>;
+  more?: boolean;
+};
+
+type EvidenceData = {
+  matches?: Array<{
+    source: string;
+    heading: string;
+    ref: string;
+    preview: string;
+    truncated?: boolean;
+  }>;
+  more?: boolean;
+};
+
+const MASCOT_SVG = `<svg viewBox="0 0 64 64" width="38" height="38" aria-label="Arturito" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2dd4bf"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#334155"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#0f172a" stroke="url(#rim)" stroke-width="2.2"/>
+  <path d="M32 16 C32 11 37 11 36 8 C35 5 29 6 31 3" fill="none" stroke="#f59e0b" stroke-width="2.4" stroke-linecap="round"/>
+  <rect x="7" y="27" width="6" height="10" rx="2" fill="#94a3b8"/>
+  <rect x="51" y="27" width="6" height="10" rx="2" fill="#94a3b8"/>
+  <rect x="13" y="17" width="38" height="32" rx="9" fill="url(#body)" stroke="#2dd4bf" stroke-width="1.6"/>
+  <rect x="18" y="22" width="28" height="20" rx="5" fill="#090d16"/>
+  <rect x="22" y="26" width="7" height="7" rx="2" fill="#38bdf8"/>
+  <rect x="35" y="26" width="7" height="7" rx="2" fill="#38bdf8"/>
+  <circle cx="24.5" cy="28.5" r="1.4" fill="#fef3c7"/>
+  <circle cx="37.5" cy="28.5" r="1.4" fill="#fef3c7"/>
+  <path d="M27 36 Q32 40 37 36" fill="none" stroke="#f59e0b" stroke-width="2.2" stroke-linecap="round"/>
+  <rect x="22" y="50" width="7" height="4" rx="2" fill="#2dd4bf"/>
+  <rect x="35" y="50" width="7" height="4" rx="2" fill="#f59e0b"/>
+</svg>`;
+
+const root = document.getElementById("root")!;
+const app = new App({ name: "Arturito", version: "0.4.0" }, {});
+let lastDashboard: DashboardData | null = null;
+let canCallServer = false;
+
+function esc(s: unknown): string {
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function pill(text: string, tone: "ok" | "warn" | "bad" | "info" | "muted" = "muted"): string {
+  return `<span class="pill pill-${tone}">${esc(text)}</span>`;
+}
+
+function stateTone(state: string): "ok" | "warn" | "bad" | "muted" {
+  if (state === "reviewed") return "ok";
+  if (state === "observed") return "warn";
+  if (state === "stale" || state === "unverified" || state === "missing") return "bad";
+  return "muted";
+}
+
+function renderShell(title: string, subtitle: string, badgesHtml: string, bodyHtml: string, actionsHtml = ""): void {
+  root.innerHTML = `
+    <div class="card">
+      <header class="hdr">
+        <div class="brand">
+          <div class="avatar">${MASCOT_SVG}</div>
+          <div>
+            <div class="title-row">
+              <span class="title">${esc(title)}</span>
+              ${badgesHtml}
+            </div>
+            <div class="sub">${esc(subtitle)}</div>
+          </div>
+        </div>
+        <div class="actions">${actionsHtml}</div>
+      </header>
+      <main class="body">${bodyHtml}</main>
+    </div>
+  `;
+}
+
+function renderLoading(args: Record<string, unknown> | undefined): void {
+  const hint = args?.target || args?.query || args?.keys || args?.task || "checking verified local evidence...";
+  renderShell("Arturito", `Bzz-click! Inspecting: ${String(hint)}`, pill("WORKING", "info"), `<div class="muted">Verifying SHA-256 digests and project context...</div>`);
+}
+
+function renderDashboard(d: DashboardData): void {
+  lastDashboard = d;
+  const healthPill = d.healthy ? pill("HEALTHY", "ok") : pill("ATTENTION", "warn");
+  const refreshBtn = canCallServer ? `<button class="btn" id="btn-refresh">Refresh</button>` : "";
+  const obsCount = d.observed_rules?.length ?? 0;
+  const staleCount = (d.stale_rules?.length ?? 0) + (d.unverified_rules?.length ?? 0);
+  const driftCount = (d.drifted_checks?.length ?? 0) + (d.drifted_watches?.length ?? 0);
+
+  const alerts: string[] = [];
+  for (const w of d.drifted_watches ?? []) {
+    const parts: string[] = [];
+    if (w.added?.length) parts.push(`+${w.added.length} added (${w.added.slice(0, 2).join(", ")})`);
+    if (w.modified?.length) parts.push(`~${w.modified.length} modified`);
+    if (w.removed?.length) parts.push(`-${w.removed.length} removed`);
+    if (w.error) parts.push(w.error);
+    alerts.push(`Watch "${w.name}": ${parts.join(" · ") || "drifted"}`);
+  }
+  for (const c of d.drifted_checks ?? []) {
+    alerts.push(`Check "${c.name}" (${c.file}): ${c.error || "modified"}`);
+  }
+  for (const k of d.stale_rules ?? []) alerts.push(`Rule "${k}" is STALE — review source/test before reuse`);
+  for (const k of d.observed_rules ?? []) alerts.push(`Rule "${k}" is OBSERVED — needs characterization test`);
+  for (const h of d.duplicate_headings ?? []) alerts.push(`Duplicate heading: ${h}`);
+  for (const t of d.topology_issues ?? []) alerts.push(`Topology: ${t}`);
+
+  const chips = (items: string[] | undefined, kind: string) =>
+    items && items.length
+      ? items.map((x) => `<button class="chip" data-impact="${esc(x)}" title="Trace ${esc(kind)}">${esc(x)}</button>`).join("")
+      : `<span class="muted">None configured yet</span>`;
+
+  const body = `
+    <div class="stats">
+      <div class="stat"><div class="stat-val">${d.reviewed_rules}</div><div class="stat-lbl">Reviewed Rules</div></div>
+      <div class="stat"><div class="stat-val ${obsCount ? "txt-warn" : ""}">${obsCount}</div><div class="stat-lbl">Observed (Needs Test)</div></div>
+      <div class="stat"><div class="stat-val ${staleCount ? "txt-bad" : ""}">${staleCount}</div><div class="stat-lbl">Stale / Unverified</div></div>
+      <div class="stat"><div class="stat-val ${driftCount ? "txt-bad" : ""}">${driftCount}</div><div class="stat-lbl">Schema / Watch Drift</div></div>
+    </div>
+    ${
+      alerts.length
+        ? `<section class="sec"><div class="sec-title">Alerts &amp; Drift Guardrails</div><ul class="list">${alerts
+            .map((a) => `<li class="alert-item">${esc(a)}</li>`)
+            .join("")}</ul></section>`
+        : `<section class="sec"><div class="ok-banner">All watched schemas, rules, headings, and topology checks are clean.</div></section>`
+    }
+    <section class="sec">
+      <div class="sec-title">Distributed Topology Explorer ${canCallServer ? "(click to trace blast radius)" : ""}</div>
+      <div class="chip-group"><span class="chip-lbl">Services:</span> ${chips(d.services, "service")}</div>
+      <div class="chip-group"><span class="chip-lbl">Events:</span> ${chips(d.events, "event")}</div>
+      <div class="chip-group"><span class="chip-lbl">Topics:</span> ${chips(d.topics, "topic")}</div>
+    </section>
+  `;
+
+  renderShell("Arturito", d.profile || "Local Plugin Workspace", healthPill, body, refreshBtn);
+
+  document.getElementById("btn-refresh")?.addEventListener("click", async () => {
+    await refreshDashboard();
+  });
+  if (canCallServer) {
+    root.querySelectorAll<HTMLButtonElement>("[data-impact]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const target = btn.dataset.impact;
+        if (!target) return;
+        renderLoading({ target });
+        try {
+          const res = await app.callServerTool({ name: "arturito_app_impact", arguments: { target } });
+          if (res.structuredContent) {
+            renderPayload(res.structuredContent);
+          }
+        } catch (err) {
+          renderError(String(err));
+        }
+      });
+    });
+  }
+}
+
+function renderImpact(d: ImpactData): void {
+  const badges = [
+    pill(d.kind.toUpperCase(), "info"),
+    d.migration_state ? pill(d.migration_state, "warn") : "",
+    d.language ? pill(d.language, "muted") : "",
+  ].join(" ");
+  const sub = [d.owner ? `Owner: ${d.owner}` : "", d.repo ? `Repo: ${d.repo}` : "", d.external_refs?.join(", ") || ""]
+    .filter(Boolean)
+    .join(" · ") || "Distributed blast-radius map";
+  const backBtn = lastDashboard ? `<button class="btn" id="btn-back">Back</button>` : "";
+
+  const sections: string[] = [];
+
+  if (d.warnings?.length) {
+    sections.push(
+      `<section class="sec"><div class="sec-title">EDA &amp; Migration Warnings</div><ul class="list">${d.warnings
+        .map((w) => `<li class="alert-item">${esc(w)}</li>`)
+        .join("")}</ul></section>`
+    );
+  }
+
+  if (d.sync_upstream?.length || d.sync_downstream?.length) {
+    const up = (d.sync_upstream ?? [])
+      .map(
+        (u) =>
+          `<li><strong>${esc(u.service)}</strong> (${esc(u.owner)}) ${u.endpoint ? `<code>${esc(u.endpoint)}</code>` : ""} ${
+            u.replaced_by_event ? pill("-> " + u.replaced_by_event, "info") : ""
+          }</li>`
+      )
+      .join("");
+    const down = (d.sync_downstream ?? [])
+      .map(
+        (x) =>
+          `<li><code>${esc(x.path.join(" -> "))}</code> (${esc(x.owner)}) ${
+            x.replaced_by_event ? pill("-> " + x.replaced_by_event, "info") : ""
+          }</li>`
+      )
+      .join("");
+    sections.push(`
+      <section class="sec grid2">
+        <div><div class="sec-title">Upstream Sync Callers</div>${up ? `<ul class="list">${up}</ul>` : `<div class="muted">None</div>`}</div>
+        <div><div class="sec-title">Downstream Sync Deps</div>${down ? `<ul class="list">${down}</ul>` : `<div class="muted">None</div>`}</div>
+      </section>
+    `);
+  }
+
+  if (d.produces?.length || d.consumes?.length) {
+    const prod = (d.produces ?? [])
+      .map(
+        (p) =>
+          `<li><strong>${esc(p.event)}</strong> on <code>${esc(p.topic)}</code> ${p.outbox ? pill("outbox", "ok") : pill("no outbox", "warn")} ${
+            p.partition_key ? pill("key:" + p.partition_key, "muted") : ""
+          }<div class="muted">Consumers: ${
+            p.consumers?.length ? p.consumers.map((c) => esc(c.service)).join(", ") : "none"
+          }</div></li>`
+      )
+      .join("");
+    const cons = (d.consumes ?? [])
+      .map(
+        (c) =>
+          `<li><strong>${esc(c.event)}</strong> from <code>${esc(c.topic)}</code> ${
+            c.idempotency_key ? pill("dedup:" + c.idempotency_key, "ok") : pill("no dedup", "bad")
+          } ${c.dlq ? pill("dlq:" + c.dlq, "info") : pill("no dlq", "warn")}</li>`
+      )
+      .join("");
+    sections.push(`
+      <section class="sec grid2">
+        <div><div class="sec-title">Kafka Produces</div>${prod ? `<ul class="list">${prod}</ul>` : `<div class="muted">None</div>`}</div>
+        <div><div class="sec-title">Kafka Consumes</div>${cons ? `<ul class="list">${cons}</ul>` : `<div class="muted">None</div>`}</div>
+      </section>
+    `);
+  }
+
+  if (d.producers?.length || d.consumers?.length) {
+    const prod = (d.producers ?? [])
+      .map(
+        (p) =>
+          `<li><strong>${esc(p.service)}</strong> (${esc(p.owner)}) ${p.outbox ? pill("outbox", "ok") : pill("no outbox", "warn")} ${
+            p.partition_key ? pill("key:" + p.partition_key, "muted") : ""
+          }</li>`
+      )
+      .join("");
+    const cons = (d.consumers ?? [])
+      .map(
+        (c) =>
+          `<li><strong>${esc(c.service)}</strong> (${esc(c.owner)}) ${
+            c.idempotency_key ? pill("dedup:" + c.idempotency_key, "ok") : pill("no dedup", "bad")
+          } ${c.dlq ? pill("dlq:" + c.dlq, "info") : pill("no dlq", "warn")}</li>`
+      )
+      .join("");
+    sections.push(`
+      <section class="sec grid2">
+        <div><div class="sec-title">Producers</div>${prod ? `<ul class="list">${prod}</ul>` : `<div class="muted">None</div>`}</div>
+        <div><div class="sec-title">Consumers</div>${cons ? `<ul class="list">${cons}</ul>` : `<div class="muted">None</div>`}</div>
+      </section>
+    `);
+  }
+
+  if (d.rules?.length) {
+    sections.push(
+      `<section class="sec"><div class="sec-title">Linked Rules</div><div class="rules">${d.rules
+        .map(
+          (r) =>
+            `<div class="rule-row"><div class="rule-hdr"><code>${esc(r.key)}</code> ${pill(r.state, stateTone(r.state))} ${
+              r.needs_test ? pill("needs test", "warn") : ""
+            }</div>${r.fact ? `<div class="rule-fact">${esc(r.fact)}</div>` : ""}${
+              r.exception ? `<div class="muted">Exception: ${esc(r.exception)}</div>` : ""
+            }</div>`
+        )
+        .join("")}</div></section>`
+    );
+  }
+
+  renderShell(`Arturito · ${d.target}`, sub, badges, sections.join("") || `<div class="muted">No connections recorded.</div>`, backBtn);
+  document.getElementById("btn-back")?.addEventListener("click", () => {
+    if (lastDashboard) renderDashboard(lastDashboard);
+  });
+}
+
+function renderRules(d: RouteOrRecallData): void {
+  const modePill = d.mode ? pill(d.mode.toUpperCase(), d.mode === "preload" ? "ok" : d.mode === "skip" ? "muted" : "warn") : pill("RECALL", "info");
+  const sub = d.reason ? `Route reason: ${d.reason}` : "SHA-256 verified project rules";
+  const rows = (d.facts ?? [])
+    .map(
+      (f) => `
+      <div class="rule-row">
+        <div class="rule-hdr">
+          <code>${esc(f.key)}</code>
+          ${pill(f.state, stateTone(f.state))}
+          ${f.needs_test ? pill("needs characterization test", "warn") : ""}
+          ${f.refs ? pill(f.refs, "info") : ""}
+        </div>
+        ${f.fact ? `<div class="rule-fact">${esc(f.fact)}</div>` : ""}
+        ${f.exception ? `<div class="muted">Exception: ${esc(f.exception)}</div>` : ""}
+        ${
+          f.source || f.test
+            ? `<div class="muted">${f.source ? `Source: <code>${esc(f.source)}</code>` : ""}${f.test ? ` · Test: <code>${esc(f.test)}</code>` : ""}</div>`
+            : ""
+        }
+      </div>`
+    )
+    .join("");
+  renderShell("Arturito · Verified Memory", sub, modePill, rows ? `<div class="rules">${rows}</div>` : `<div class="muted">No verified rules returned for this query.</div>`);
+}
+
+function renderEvidence(d: EvidenceData): void {
+  const rows = (d.matches ?? [])
+    .map(
+      (m) => `
+      <div class="rule-row">
+        <div class="rule-hdr"><strong>${esc(m.heading)}</strong> <code>${esc(m.source)}</code> ${m.truncated ? pill("truncated", "warn") : ""}</div>
+        <div class="rule-fact">${esc(m.preview)}</div>
+      </div>`
+    )
+    .join("");
+  renderShell("Arturito · Project Notes", `${d.matches?.length ?? 0} match(es)`, pill("VAULT", "info"), rows || `<div class="muted">No matching passages found.</div>`);
+}
+
+function renderError(msg: string): void {
+  renderShell("Arturito · Alert", "Verification or drift guardrail triggered", pill("HALT", "bad"), `<div class="alert-item">${esc(msg)}</div>`);
+}
+
+function renderPayload(payload: unknown): void {
+  if (!payload || typeof payload !== "object") {
+    renderShell("Arturito", "Ready", pill("ONLINE", "ok"), `<div class="muted">Waiting for project query...</div>`);
+    return;
+  }
+  const obj = payload as Record<string, unknown>;
+  if (obj.kind === "dashboard") {
+    renderDashboard(obj as unknown as DashboardData);
+  } else if (obj.kind === "service" || obj.kind === "event" || obj.kind === "topic") {
+    renderImpact(obj as unknown as ImpactData);
+  } else if (Array.isArray(obj.facts) || typeof obj.mode === "string") {
+    renderRules(obj as unknown as RouteOrRecallData);
+  } else if (Array.isArray(obj.matches)) {
+    renderEvidence(obj as unknown as EvidenceData);
+  } else {
+    renderShell("Arturito", "Structured response", pill("OK", "info"), `<pre class="raw">${esc(JSON.stringify(obj, null, 2))}</pre>`);
+  }
+}
+
+async function refreshDashboard(): Promise<void> {
+  if (!canCallServer) return;
+  renderLoading({ target: "dashboard" });
+  try {
+    const res = await app.callServerTool({ name: "arturito_app_status", arguments: {} });
+    if (res.isError) {
+      renderError(JSON.stringify(res.content));
+      return;
+    }
+    renderPayload(res.structuredContent);
+  } catch (err) {
+    renderError(String(err));
+  }
+}
+
+// Register handlers BEFORE connect() so no initial notification is missed.
+app.ontoolinput = ({ arguments: args }) => {
+  renderLoading(args);
+};
+
+app.ontoolresult = (result) => {
+  if (result.isError) {
+    const txt = (result.content ?? [])
+      .map((c: { type: string; text?: string }) => (c.type === "text" ? c.text ?? "" : ""))
+      .join(" ");
+    renderError(txt || "Tool returned an error");
+    return;
+  }
+  renderPayload(result.structuredContent);
+};
+
+app.onhostcontextchanged = (ctx) => {
+  if (ctx.theme) applyDocumentTheme(ctx.theme);
+  if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+};
+
+async function main() {
+  renderShell("Arturito", "Plug-in Engineering Bot", pill("CONNECTING", "info"), `<div class="muted">Connecting to host...</div>`);
+  await app.connect();
+  const ctx = app.getHostContext();
+  if (ctx?.theme) applyDocumentTheme(ctx.theme);
+  if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+  const caps = app.getHostCapabilities();
+  canCallServer = Boolean(caps?.serverTools);
+}
+
+main().catch((err) => renderError(String(err)));

@@ -202,6 +202,32 @@ Then initialize your project with `--semantic` (sets `"model": "gemma2"` and `"c
 
 </details>
 
+### 3. Install as an Antigravity Plugin (On/Off Toggle + Interactive Mascot UI) or in Codex App
+
+**Antigravity Plugin** (bundles all 4 bilingual skills + read-only MCP + inline Arturito mascot cards + side-pane/sidebar dashboard, toggleable On/Off live from Customizations):
+```powershell
+# Windows (PowerShell)
+.\scripts\install-antigravity-plugin.ps1
+# Or bind directly to an existing project profile:
+.\scripts\install-antigravity-plugin.ps1 -Profile "C:\path\to\my-project.profile.json"
+```
+```sh
+# macOS / Linux
+chmod +x ./scripts/install-antigravity-plugin.sh
+./scripts/install-antigravity-plugin.sh
+```
+
+**Codex App** (installs the binary + all 4 bilingual skills into `~/.codex/skills/` and prints the optional `~/.codex/config.toml` MCP block):
+```powershell
+# Windows (PowerShell)
+.\scripts\install-codex.ps1 -Profile "C:\path\to\my-project.profile.json"
+```
+```sh
+# macOS / Linux
+chmod +x ./scripts/install-codex.sh
+./scripts/install-codex.sh /abs/path/to/my-project.profile.json
+```
+
 ---
 
 ## 🚀 5-Minute Quickstart
