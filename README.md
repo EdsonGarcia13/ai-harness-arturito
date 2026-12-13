@@ -44,7 +44,7 @@ Built-in AI agent memory stores prose that silently rots as code changes. Arturi
 | **New schemas added by other teams** | Single-file notes never notice `OrderCancelled.v2.avsc` appeared. | **Glob `watches`** hash entire schema/consumer folders (`added`, `modified`, `removed`) + `sync --fetch` checks remote git drift. |
 | **Silent version mix-ups** | Vector search blurs `OrderConfirmed.v1` into `v2`. | `exact: true` & version-aware routing refuse silent version substitution. |
 | **Repeating the same prompts** | Copy-pasting migration checklists across repos and tickets. | Portable [Skills](.agents/skills/) (`sync-to-kafka`, `legacy-characterize`, `lang-migration`) travel across agents. |
-| **Wasted tokens on trivial edits** | Always-on context dumps bloat every turn. | Use the CLI for missing facts. The default prompt hook emits warnings only. |
+| **Wasted tokens on trivial edits** | Always-on context dumps bloat every turn. | Reuse verified evidence and query the CLI for missing facts. Prompt hooks are off by default. |
 
 ---
 
@@ -57,7 +57,7 @@ flowchart LR
     subgraph Agents["AI Coding Agents"]
         A1["Antigravity / Codex / Claude"]
         A2["Reusable Playbooks\n(.agents/skills/*)"]
-        A3["Prompt Hook\n(arturito_prompt)"]
+        A3["Optional prompt hook\n(--prompt-hook)"]
         A1 --> A2
         A1 --> A3
     end
@@ -282,7 +282,7 @@ Add `repos`, `watches`, and custom domain `aliases` to `my-project.profile.json`
 
 ### 4. Plug into your AI coding agent (CLI-first or MCP)
 - **CLI + Skills:** Copy `.agents/skills/` into your workspace and let the agent run `harness` commands in the terminal only when unresolved rules or cross-service dependencies matter — **0 permanent MCP tool-schema tokens** on routine turns.
-- **MCP over stdio (when you want native tool calls or prompt hook):** Configure your MCP client with:
+- **MCP over stdio for on-demand tools.** Configure your MCP client with the following settings.
   - **Command:** absolute path to `bin/harness` (or `bin/harness.exe`)
   - **Args:** `mcp --profile /absolute/path/to/my-project.profile.json`
 
@@ -300,7 +300,19 @@ echo 'Check order retries v1' | harness route --compact --profile /path/to/pilot
 
 A clean match returns a table of reviewed rows with field names, exceptions, citations and review times. An uncertain result keeps the full status for each selected key. Reuse current evidence already in the conversation. Look up missing facts again after context loss. A change to a linked source or test requires verification.
 
-The optional `arturito_prompt` MCP handler receives `prompt`, `cwd` and optionally `session_id`. Its default output is empty on clean turns. A persistent server can check up to 16 previously matched rule fingerprints per session and profile, including on follow-ups without a topic. It stores no conversation or rule text in this tracker. Explicit opt-outs skip validation. A server restart, profile switch or missing session ID limits continuity. A silent hook cannot establish that the model remembers a fact.
+### Optional prompt hook
+
+By default the MCP server neither lists nor accepts calls to `arturito_prompt`. On-demand evidence checks, CLI commands and dashboard features work independently. To opt in, add `--prompt-hook` to the server arguments and restart it.
+
+```sh
+harness mcp --profile /path/to/pilot.profile.json --prompt-hook
+# For the plugin server
+harness mcp --plugin-data /path/to/plugin-data --prompt-hook
+```
+
+The flag exposes the tool. The host must also configure a trigger, such as `UserPromptSubmit`, and the operator must trust it if required. When upgrading a host that already calls the hook, add the flag or remove the trigger. To return to on-demand use, remove both and restart the server.
+
+The handler receives `prompt`, `cwd` and optionally `session_id`. Its default output is empty on clean turns. A persistent server can check up to 16 previously matched rule fingerprints per session and profile, including on follow-ups without a topic. It stores no conversation or rule text in this tracker. Explicit opt-outs skip validation. A server restart, profile switch or missing session ID limits continuity. A silent hook cannot establish that the model remembers a fact.
 
 Only hosts that explicitly request `preload: true` receive rule text from the hook. Reuse notices in that mode require both a session ID and an explicit nonnegative `compaction_seq` updated by the host on context loss. Never invent a sequence number. Keep separate conversations and servers for different contracts.
 

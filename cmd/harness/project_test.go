@@ -40,7 +40,7 @@ func TestProjectMCP(t *testing.T) {
 	}
 	defer sess.Close()
 	list, err := sess.ListTools(ctx, nil)
-	if err != nil || len(list.Tools) != 5 {
+	if err != nil || len(list.Tools) != 4 {
 		t.Fatal(list, err)
 	}
 	check := func(tool, cmd, arg string, input any) []byte {
@@ -75,6 +75,11 @@ func TestProjectMCP(t *testing.T) {
 		return data
 	}
 	check("route_context", "route", "Check order event", review.RouteInput{Task: "Check order event"})
+	hooked, err := client.Connect(ctx, &mcp.CommandTransport{Command: exec.CommandContext(ctx, exe, "mcp", "--profile", profile, "--prompt-hook")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hooked.Close()
 	cwd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -85,7 +90,7 @@ func TestProjectMCP(t *testing.T) {
 		{"Check order event", cwd, "{}"},
 		{"Check order event", dir, "checkout mismatch"},
 	} {
-		result, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "arturito_prompt", Arguments: submitInput{Prompt: c.task, CWD: c.dir}})
+		result, err := hooked.CallTool(ctx, &mcp.CallToolParams{Name: "arturito_prompt", Arguments: submitInput{Prompt: c.task, CWD: c.dir}})
 		if err != nil || result.IsError {
 			t.Fatal(result, err)
 		}
@@ -186,7 +191,7 @@ func TestDistributedProjectCLIAndMCP(t *testing.T) {
 	}
 
 	client := mcp.NewClient(&mcp.Implementation{Name: "dist-check", Version: "1"}, nil)
-	sess, err := client.Connect(ctx, &mcp.CommandTransport{Command: exec.CommandContext(ctx, exe, "mcp", "--profile", initRep.Profile)}, nil)
+	sess, err := client.Connect(ctx, &mcp.CommandTransport{Command: exec.CommandContext(ctx, exe, "mcp", "--profile", initRep.Profile, "--prompt-hook")}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,7 +356,7 @@ func TestAuditRegressionCrossRepoAndSessionDedup(t *testing.T) {
 	}
 
 	// Finding 1: Start the MCP server with working directory = betaRepo while profile ONLY registers alphaRepo!
-	cmd := exec.CommandContext(ctx, exe, "mcp", "--profile", initRep.Profile)
+	cmd := exec.CommandContext(ctx, exe, "mcp", "--profile", initRep.Profile, "--prompt-hook")
 	cmd.Dir = betaRepo
 	client := mcp.NewClient(&mcp.Implementation{Name: "audit-check", Version: "1"}, nil)
 	sess, err := client.Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
@@ -432,5 +437,73 @@ func TestAuditRegressionCrossRepoAndSessionDedup(t *testing.T) {
 	staleOut := callHook(submitInput{Prompt: "Order retries v1", CWD: alphaRepo, SessionID: "s1", Preload: true, CompactionSeq: &one})
 	if !strings.Contains(staleOut, `\"state\":\"stale\"`) || strings.Contains(staleOut, "Reuse earlier") {
 		t.Fatal("expected stale warning, got:", staleOut)
+	}
+}
+
+func TestPromptHookOptIn(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "harness.exe")
+	if b, err := exec.CommandContext(ctx, "go", "build", "-o", exe, ".").CombinedOutput(); err != nil {
+		t.Fatal(err, string(b))
+	}
+	project, err := review.InitProject(filepath.Join(dir, "state"), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ARTURITO_PROFILE", project.Profile)
+	for _, args := range [][]string{{"mcp", "--prompt-hook"}, {"mcp", "--vault", project.Vault, "--prompt-hook"}} {
+		b, err := exec.CommandContext(ctx, exe, args...).CombinedOutput()
+		if err == nil || !strings.Contains(string(b), "--prompt-hook requires") {
+			t.Fatal(args, err, string(b))
+		}
+	}
+	for name, args := range map[string][]string{
+		"profile": {"mcp", "--profile", project.Profile},
+		"ui":      {"mcp", "--profile", project.Profile, "--ui"},
+		"plugin":  {"mcp", "--plugin-data", filepath.Join(dir, "plugin")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			catalog := func(flags ...string) map[string]bool {
+				t.Helper()
+				client := mcp.NewClient(&mcp.Implementation{Name: "hook-test", Version: "1"}, nil)
+				cmd := exec.CommandContext(ctx, exe, append(args, flags...)...)
+				cmd.Dir = dir
+				session, err := client.Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer session.Close()
+				list, err := session.ListTools(ctx, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tools := map[string]bool{}
+				for _, tool := range list.Tools {
+					tools[tool.Name] = true
+				}
+				// A hidden tool must not be callable by a client that knows its name.
+				res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "arturito_prompt", Arguments: submitInput{Prompt: "Check orders", CWD: dir}})
+				if tools["arturito_prompt"] != (err == nil && !res.IsError) {
+					t.Fatalf("catalog and handler disagree: %v, %v", res, err)
+				}
+				list, err = session.ListTools(ctx, nil)
+				if err != nil {
+					t.Fatal("server unavailable after call", err)
+				}
+				return tools
+			}
+			plain := catalog()
+			if plain["arturito_prompt"] || !plain["route_context"] || !plain["ask_project"] || !plain["recall_reviewed"] || !plain["trace_impact"] || plain["arturito_dashboard"] != (name != "profile") {
+				t.Fatal(plain)
+			}
+			if disabled := catalog("--prompt-hook=false"); !reflect.DeepEqual(plain, disabled) {
+				t.Fatal(disabled)
+			}
+			plain["arturito_prompt"] = true
+			if enabled := catalog("--prompt-hook"); !reflect.DeepEqual(plain, enabled) {
+				t.Fatal(enabled)
+			}
+		})
 	}
 }

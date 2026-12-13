@@ -159,7 +159,7 @@ harness doctor --profile ../my-project-harness/my-project.profile.json
 ```
 
 If another microservice added a new schema (`OrderCancelled.v1.avsc`) or modified a watched file:
-- All project queries (`ask_project`, `recall_reviewed`, `route_context`, `trace_impact`) and the `arturito_prompt` hook immediately surface the exact drifted watch and new/modified filenames.
+- Project lookups validate tracked sources on demand. Use `harness sync` to inspect pending changes. For automatic warnings, [enable the optional hook](../README.md#optional-prompt-hook) with `--prompt-hook` and configure the host trigger.
 - Review the diff, update your notes/topology/rules, and explicitly accept the new state:
 
 ```sh

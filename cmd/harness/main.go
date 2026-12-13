@@ -296,7 +296,7 @@ Quick start:
 			})
 		}}
 	read.Flags().IntVar(&offset, "offset", 0, "Character offset from next_offset")
-	var mcpUI bool
+	var mcpUI, mcpPromptHook bool
 	var pluginData string
 	server := &cobra.Command{Use: "mcp", Short: "Serve read-only MCP tools over stdin/stdout", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -306,10 +306,13 @@ Quick start:
 					return err
 				}
 				defer host.Close()
-				return servePluginHost(cmd.Context(), host)
+				return servePluginHost(cmd.Context(), host, mcpPromptHook)
 			}
 			if cmd.Flags().Changed("profile") {
-				return withProject(func(p *review.Project) error { return serveProject(cmd.Context(), p, mcpUI) })
+				return withProject(func(p *review.Project) error { return serveProject(cmd.Context(), p, mcpUI, mcpPromptHook) })
+			}
+			if mcpPromptHook {
+				return errors.New("--prompt-hook requires --profile or --plugin-data")
 			}
 			if vault == "" {
 				return serve(cmd.Context(), c, nil)
@@ -317,6 +320,7 @@ Quick start:
 			return withNotes(func(notes review.Notes) error { return serve(cmd.Context(), c, &notes) })
 		}}
 	server.Flags().BoolVar(&mcpUI, "ui", false, "Enable Arturito MCP App inline cards and interactive side-pane/sidebar dashboard")
+	server.Flags().BoolVar(&mcpPromptHook, "prompt-hook", false, "Expose arturito_prompt for a host-configured hook with --profile or --plugin-data")
 	server.Flags().StringVar(&pluginData, "plugin-data", "", "Plugin data directory (auto-initializes default profile or uses ARTURITO_PROFILE / active-profile.txt, with UI enabled)")
 	semantic := &cobra.Command{Use: "semantic QUERY", Short: "Rank sections by local multilingual embeddings", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
