@@ -70,7 +70,14 @@ func command(c *review.Catalog) *cobra.Command {
 			return write(cmd, stats, err)
 		})
 	}}
-	root.AddCommand(ask, index)
+	recall := &cobra.Command{Use: "recall KEYS", Short: "Check reviewed facts by exact comma-separated keys", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return withProject(func(p *review.Project) error {
+				out, err := p.Recall(review.RecallInput{Keys: args[0]})
+				return write(cmd, out, err)
+			})
+		}}
+	root.AddCommand(ask, index, recall)
 	var offset int
 	withNotes := func(fn func(review.Notes) error) error {
 		if vault == "" {
@@ -121,7 +128,7 @@ func command(c *review.Catalog) *cobra.Command {
 				return write(cmd, out, err)
 			})
 		}}
-	for _, sub := range []*cobra.Command{ask, index, read, server} {
+	for _, sub := range []*cobra.Command{ask, index, read, server, recall} {
 		sub.Flags().StringVar(&profile, "profile", "", "Trusted local project JSON outside the vault")
 	}
 	for _, sub := range []*cobra.Command{find, read, server, semantic} {

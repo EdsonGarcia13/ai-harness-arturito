@@ -20,13 +20,16 @@ import (
 var projectEncoder string
 
 type Project struct {
-	root   *os.Root
-	notes  Notes
-	cache  string
-	checks []SourceCheck
+	memoryDir string
+	memoryID  string
+	root      *os.Root
+	notes     Notes
+	cache     string
+	checks    []SourceCheck
 }
 
 type profile struct {
+	Memory string        `json:"memory,omitempty"`
 	Vault  string        `json:"vault"`
 	Model  string        `json:"model"`
 	Cache  bool          `json:"cache"`
@@ -71,6 +74,16 @@ func OpenProject(file string) (*Project, error) {
 		return nil, errors.New("keep profiles outside the vault")
 	}
 	p := &Project{checks: cfg.Checks}
+	if cfg.Memory != "" {
+		if !memoryIDPattern.MatchString(cfg.Memory) {
+			return nil, errors.New("invalid memory scope")
+		}
+		p.memoryID = cfg.Memory
+		p.memoryDir = filepath.Join(dir, "memory", cfg.Memory, "approved")
+		if rel, e := filepath.Rel(filepath.Join(dir, "memory"), vault); e == nil && filepath.IsLocal(rel) {
+			return nil, errors.New("keep memory outside the vault")
+		}
+	}
 	if err := p.prepareChecks(dir); err != nil {
 		return nil, err
 	}

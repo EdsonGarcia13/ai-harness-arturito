@@ -1,0 +1,157 @@
+package review
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+var (
+	memoryIDPattern = regexp.MustCompile("^[0-9a-f]{32}$")
+	factKeyPattern  = regexp.MustCompile("^[a-z][a-z0-9_-]{0,31}([.][a-z0-9_-]{1,32})*$")
+	deviceName      = regexp.MustCompile("^(con|prn|aux|nul|com[0-9]|lpt[0-9])([.]|$)")
+)
+
+type RecallInput struct {
+	Keys string `json:"keys" jsonschema:"One to six exact lowercase keys separated by commas such as orders.v1.retry. Use orders.* to discover names only."`
+}
+
+type ReviewedFact struct {
+	Key       string `json:"key"`
+	State     string `json:"state"`
+	Fact      string `json:"fact,omitempty"`
+	Exception string `json:"exception,omitempty"`
+	Source    string `json:"source,omitempty"`
+	Test      string `json:"test,omitempty"`
+	Reviewed  string `json:"reviewed,omitempty"`
+}
+
+type RecallResult struct {
+	Facts []ReviewedFact `json:"facts"`
+	More  bool           `json:"more,omitempty"`
+}
+
+type memoryRecord struct {
+	Scope     string      `json:"scope"`
+	Key       string      `json:"key"`
+	Fact      string      `json:"fact"`
+	Exception string      `json:"exception"`
+	Source    SourceCheck `json:"source"`
+	Test      SourceCheck `json:"test"`
+	Reviewed  string      `json:"reviewed"`
+}
+
+func (p *Project) MemoryEnabled() bool { return p.memoryID != "" }
+
+// Recall is deliberately independent of Markdown search. Only the trusted
+// operator's approved directory can supply records. Tool inputs never name paths.
+func (p *Project) Recall(in RecallInput) (RecallResult, error) {
+	var out RecallResult
+	if !p.MemoryEnabled() {
+		return out, errors.New("reviewed memory is disabled")
+	}
+	if len(in.Keys) > 512 || strings.Count(in.Keys, ",") >= 6 {
+		return out, errors.New("provide up to six exact rule keys")
+	}
+	if err := p.CheckSources(); err != nil {
+		return out, err
+	}
+	actual, err := canonical(p.memoryDir)
+	if err != nil || actual != p.memoryDir {
+		return out, errors.New("approved memory unavailable or redirected")
+	}
+	root, err := os.OpenRoot(actual)
+	if err != nil {
+		return out, errors.New("cannot open approved memory")
+	}
+	defer root.Close()
+	if prefix, ok := strings.CutSuffix(in.Keys, ".*"); ok {
+		if !validKey(prefix) {
+			return out, errors.New("provide a domain prefix such as orders.*")
+		}
+		entries, err := fs.ReadDir(root.FS(), ".")
+		if err != nil {
+			return out, errors.New("cannot list reviewed keys")
+		}
+		out.Facts = []ReviewedFact{}
+		for _, entry := range entries {
+			k, ok := strings.CutSuffix(entry.Name(), ".json")
+			if !ok || !strings.HasPrefix(k, prefix+".") || !validKey(k) {
+				continue
+			}
+			item := p.checkedFact(root, k, true)
+			if item.State != "key_only" {
+				continue
+			}
+			if len(out.Facts) == 12 {
+				out.More = true
+				break
+			}
+			out.Facts = append(out.Facts, item)
+		}
+		return out, nil
+	}
+	seen := map[string]bool{}
+	for _, k := range strings.Split(in.Keys, ",") {
+		k = strings.TrimSpace(k)
+		if !validKey(k) || seen[k] {
+			return RecallResult{}, errors.New("provide distinct lowercase rule keys")
+		}
+		seen[k] = true
+		out.Facts = append(out.Facts, p.checkedFact(root, k, false))
+	}
+	return out, nil
+}
+
+func validKey(k string) bool {
+	return len(k) <= 80 && factKeyPattern.MatchString(k) && !deviceName.MatchString(k)
+}
+
+func (p *Project) checkedFact(root *os.Root, key string, namesOnly bool) ReviewedFact {
+	result := ReviewedFact{Key: key, State: "unverified"}
+	file := key + ".json"
+	info, err := root.Lstat(file)
+	if os.IsNotExist(err) {
+		result.State = "missing"
+		return result
+	}
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 16384 {
+		return result
+	}
+	f, err := root.Open(file)
+	if err != nil {
+		return result
+	}
+	defer f.Close()
+	var r memoryRecord
+	raw, err := io.ReadAll(io.LimitReader(f, 16385))
+	if err != nil || len(raw) > 16384 || json.Unmarshal(raw, &r) != nil || r.Scope != p.memoryID || r.Key != key {
+		return result
+	}
+	if _, err := time.Parse(time.RFC3339Nano, r.Reviewed); err != nil {
+		return result
+	}
+	if namesOnly {
+		result.State = "key_only"
+		return result
+	}
+	for _, v := range []string{r.Fact, r.Exception, r.Source.Name, r.Test.Name} {
+		if strings.TrimSpace(v) == "" || len(v) > 512 || strings.ContainsAny(v, "\r\n\x00") {
+			return result
+		}
+	}
+	if !filepath.IsLocal(r.Source.Name) || !filepath.IsLocal(r.Test.Name) || !filepath.IsAbs(r.Source.File) || !filepath.IsAbs(r.Test.File) || strings.EqualFold(r.Source.File, r.Test.File) {
+		return result
+	}
+	if !r.Source.matches() || !r.Test.matches() {
+		result.State = "stale"
+		return result
+	}
+	return ReviewedFact{key, "reviewed", r.Fact, r.Exception, r.Source.Name, r.Test.Name, r.Reviewed}
+}

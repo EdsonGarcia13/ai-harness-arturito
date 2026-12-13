@@ -23,7 +23,10 @@ func TestProjectMCP(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dir, "notes"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(profile, []byte(`{"vault":"notes","model":"gemma2","cache":true}`), 0600); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "memory", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "approved"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(profile, []byte(`{"vault":"notes","model":"gemma2","cache":true,"memory":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "notes", "event.md"), []byte("# OrderConfirmed.v1\nOnly after commit."), 0600); err != nil {
@@ -36,7 +39,7 @@ func TestProjectMCP(t *testing.T) {
 	}
 	defer sess.Close()
 	list, err := sess.ListTools(ctx, nil)
-	if err != nil || len(list.Tools) != 2 {
+	if err != nil || len(list.Tools) != 3 {
 		t.Fatal(list, err)
 	}
 	check := func(tool, cmd, arg string, input any) []byte {
@@ -59,6 +62,7 @@ func TestProjectMCP(t *testing.T) {
 		}
 		return data
 	}
+	check("recall_reviewed", "recall", "orders.v1.retry", review.RecallInput{Keys: "orders.v1.retry"})
 	var page review.EvidencePage
 	b := check("ask_project", "ask", "OrderConfirmed.v1", review.ProjectQuery{Query: "OrderConfirmed.v1", Exact: true})
 	if err := json.Unmarshal(b, &page); err != nil || len(page.Matches) != 1 {
