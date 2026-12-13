@@ -16,9 +16,19 @@ This creates:
 - `vault/` (Markdown notes/ADRs/contracts)
 - `memory/<scope>/approved/` (SHA-256-verified rules)
 
-## 2. Register microservice repos, schema watches, and domain aliases
+## 2. Register repos & auto-detect watches (microservices, Kafka, Liquibase, SQL & MongoDB)
 
-Edit `my-project.profile.json` to connect your local microservice clones, glob watches (which detect **added, removed, and modified** schemas or consumers), and custom domain aliases for `route_context`:
+The fastest way to onboard any local repository—whether it's a Kafka microservice, a legacy REST API, a Liquibase/Flyway/Prisma SQL migration repo, or a MongoDB/NoSQL migration repo—is:
+
+```sh
+harness repo add ../repos/orders-service --profile ../my-project-harness/my-project.profile.json
+harness repo add ../repos/payments-db-liquibase --profile ../my-project-harness/my-project.profile.json
+harness repo add ../repos/catalog-mongo-migrations --profile ../my-project-harness/my-project.profile.json
+```
+
+Or click **`+ Add Repo`** inside the Antigravity **Arturito** dashboard. Arturito automatically detects the language/stack, Git tracking branch, schema/contract/migration globs (`.avsc`, `.proto`, OpenAPI/Swagger, AsyncAPI, Liquibase changelogs, SQL/Flyway/Prisma migrations, MongoDB/Mongock folders, or REST `controllers/`/`routes/`/`handlers/` fallback), computes the initial `manifest_sha256`, and adds a starter entry to `topology.json`.
+
+You can also edit `my-project.profile.json` directly to customize `repos`, `watches`, and custom domain `aliases` for `route_context`:
 
 ```json
 {
