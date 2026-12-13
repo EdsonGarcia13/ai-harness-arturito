@@ -139,6 +139,14 @@ func TestInitRuleWatchSyncAndDoctorLifecycle(t *testing.T) {
 		t.Fatal("expected RefreshRule to refuse blind digest refresh")
 	}
 	// Explicit refresh with updated wording restores health and records old/new fact.
+	for _, in := range []RefreshRuleInput{
+		{Key: "billing.v1.rounding", NewFact: "Use half-up rounding in integer cents"},
+		{Key: "billing.v1.rounding", NewFact: "New rule", MeaningUnchanged: true},
+	} {
+		if _, err := RefreshRule(initRep.Profile, in); err == nil {
+			t.Fatal("accepted ambiguous confirmation")
+		}
+	}
 	refreshed, err := RefreshRule(initRep.Profile, RefreshRuleInput{
 		Key:     "billing.v1.rounding",
 		NewFact: "Use banker rounding in integer cents",

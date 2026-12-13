@@ -218,6 +218,9 @@ func (p *Project) maybeReloadProfile() error {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if len(p.repos) > 0 && len(cfg.Repos) == 0 {
+		return errors.New("repository binding removed: restart MCP after reviewing this profile")
+	}
 	if cfg.Memory != p.memoryID {
 		return errors.New("profile memory scope changed: restart MCP to switch projects")
 	}
@@ -232,6 +235,22 @@ func (p *Project) maybeReloadProfile() error {
 	p.aliases = tmp.aliases
 	p.profileModTime = modTime
 	return nil
+}
+
+// AllowsPrompt fails closed on reload errors. Legacy profiles rely on a
+// launcher-verified, exact directory. Registered profiles always use the repo list.
+func (p *Project) AllowsPrompt(cwd string, launch os.FileInfo) bool {
+	if p.maybeReloadProfile() != nil {
+		return false
+	}
+	p.mu.RLock()
+	bound := len(p.repos) > 0
+	p.mu.RUnlock()
+	if bound {
+		return p.AllowsWorkdir(cwd)
+	}
+	info, err := os.Stat(cwd)
+	return err == nil && launch != nil && os.SameFile(launch, info)
 }
 
 // HasRepos reports whether the profile explicitly binds one or more repositories.
@@ -262,7 +281,20 @@ func (p *Project) AllowsWorkdir(cwd string) bool {
 			continue
 		}
 		if rel, err := filepath.Rel(repoRoot, target); err == nil && (rel == "." || filepath.IsLocal(rel)) {
-			return true
+			// A nested checkout has its own binding, even inside a trusted parent.
+			cursor := target
+			for cursor != repoRoot && !strings.EqualFold(cursor, repoRoot) {
+				if _, err := os.Lstat(filepath.Join(cursor, ".git")); !os.IsNotExist(err) {
+					break
+				}
+				if filepath.Dir(cursor) == cursor {
+					break
+				}
+				cursor = filepath.Dir(cursor)
+			}
+			if cursor == repoRoot || strings.EqualFold(cursor, repoRoot) {
+				return true
+			}
 		}
 	}
 	return false

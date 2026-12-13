@@ -91,6 +91,11 @@ func TestAdaptiveRouting(t *testing.T) {
 		t.Fatal(out)
 	}
 	expect("Orders v1 retry delay replay delivery duplicate", "mcp", 0)
+	save("orders.v1.retry", strings.Repeat("b", 32), "Other scope")
+	budget := expect("Fix a typo and reduce orders v1 retry delay replay delivery", "verify", 1)
+	if !budget.More || budget.Facts[0] != (ReviewedFact{Key: key, State: "unverified"}) {
+		t.Fatal(budget)
+	}
 	for _, s := range []string{"", strings.Repeat("x", 32769)} {
 		if _, err := p.Route(RouteInput{s}); err == nil {
 			t.Fatal("invalid task accepted")
@@ -127,5 +132,40 @@ func TestBilingualKeywordSearchAndRouting(t *testing.T) {
 		if err != nil || out.Mode != "mcp" {
 			t.Fatal("expected bilingual project routing:", task, out, err)
 		}
+	}
+}
+
+func TestCompactContextAndRevalidatedEvidence(t *testing.T) {
+	r := RouteResult{Mode: "preload", Facts: []ReviewedFact{
+		{Key: "billing.v1.rounding", State: "reviewed", Fact: "Round to cents", Exception: "Tax is separate", Source: "policy.go", Test: "policy_test.go", Reviewed: "today", Refs: "ADR-4"},
+		{Key: "billing.v1.limit", State: "reviewed", Fact: "Twenty", Exception: "Flagged", Source: "limit.go", Test: "limit_test.go", Reviewed: "yesterday"},
+	}}
+	raw, err := json.Marshal(r.Compact())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var table struct {
+		Fields   []string
+		Reviewed [][]string
+	}
+	if err := json.Unmarshal(raw, &table); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(table.Fields, ",") != "key,fact,exception,source,test,reviewed_at,refs" || len(table.Reviewed) != 2 || strings.Join(table.Reviewed[0], "|") != "billing.v1.rounding|Round to cents|Tax is separate|policy.go|policy_test.go|today|ADR-4" || table.Reviewed[1][5] != "yesterday" {
+		t.Fatal(string(raw))
+	}
+	p := &Project{}
+	prior, alerts, err := p.ValidateEvidence(r, nil)
+	if err != nil || len(alerts) > 0 {
+		t.Fatal(alerts, err)
+	}
+	r.Facts[0].Exception = "New exception"
+	_, alerts, err = p.ValidateEvidence(r, prior)
+	if err != nil || len(alerts) != 1 || alerts[0] != "billing.v1.rounding changed" {
+		t.Fatal(alerts, err)
+	}
+	r.Facts[0] = ReviewedFact{Key: r.Facts[0].Key, State: "stale"}
+	if _, ok := r.Compact().(RouteResult); !ok {
+		t.Fatal("flattened stale claim")
 	}
 }

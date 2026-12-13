@@ -95,6 +95,7 @@ glob schema watches, Kafka blast-radius tracing, and read-only MCP tools.`,
 			})
 		}}
 	recall.Flags().StringVar(&after, "after", "", "Continue a prefix listing from next_after")
+	var compact bool
 	route := &cobra.Command{Use: "route", Short: "Choose context for one task read from stdin", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return withProject(func(p *review.Project) error {
@@ -106,9 +107,13 @@ glob schema watches, Kafka blast-radius tracing, and read-only MCP tools.`,
 				if err != nil {
 					return err
 				}
+				if compact && out.Mode == "preload" {
+					return json.NewEncoder(cmd.OutOrStdout()).Encode(out.Compact())
+				}
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(out)
 			})
 		}}
+	route.Flags().BoolVar(&compact, "compact", false, "Group current reviewed facts in a compact table for one-shot context")
 	impact := &cobra.Command{Use: "impact TARGET", Short: "Trace distributed sync and Kafka blast radius for a service, topic, or event", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return withProject(func(p *review.Project) error {

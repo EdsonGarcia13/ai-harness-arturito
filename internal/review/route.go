@@ -156,6 +156,7 @@ func (p *Project) Route(in RouteInput) (RouteResult, error) {
 		"modify", "modifica", "modificar", "update", "actualiza", "actualizar",
 		"add", "agrega", "remove", "elimina", "refactor", "refactoriza",
 		"replace", "reemplaza", "contract", "schema",
+		"increase", "decrease", "reduce", "raise", "lower", "aumenta", "disminuye", "ajusta",
 	) {
 		return RouteResult{Mode: "skip", Reason: "editorial"}, nil
 	}
@@ -196,12 +197,12 @@ func (p *Project) Route(in RouteInput) (RouteResult, error) {
 	if isGeneric {
 		fallback = RouteResult{Mode: "skip", Reason: "general_question"}
 	} else if project {
-		if err := p.CheckSources(); err != nil {
-			return RouteResult{}, err
-		}
 		fallback = RouteResult{Mode: "mcp", Reason: "discovery"}
 	}
 	if !p.MemoryEnabled() {
+		if fallback.Mode == "mcp" {
+			return fallback, p.CheckSources()
+		}
 		return fallback, nil
 	}
 	root, err := p.openMemory()
@@ -296,7 +297,60 @@ func (p *Project) Route(in RouteInput) (RouteResult, error) {
 		result.Reason = "observed_rule_needs_test"
 	}
 	if raw, err := json.Marshal(result); err != nil || len(raw) > 3200 {
+		// A budget limit may defer evidence retrieval, never the warning.
+		if result.Mode == "verify" {
+			alert := RouteResult{Mode: "verify", Reason: result.Reason, More: true}
+			for _, f := range result.Facts {
+				if f.State != "reviewed" {
+					alert.Facts = append(alert.Facts, ReviewedFact{Key: f.Key, State: f.State, NeedsTest: f.NeedsTest})
+				}
+			}
+			return alert, nil
+		}
 		return RouteResult{Mode: "mcp", Reason: "context_budget", More: true}, nil
 	}
 	return result, nil
+}
+
+// Compact removes repeated field names only. Never flatten an uncertain claim
+// or drop exceptions, source paths, external refs or review timestamps.
+func (r RouteResult) Compact() any {
+	if r.Mode != "preload" || len(r.Facts) == 0 {
+		return r
+	}
+	at := r.Facts[0].Reviewed
+	refs := false
+	for _, f := range r.Facts {
+		if f.State != "reviewed" {
+			return r
+		}
+		if f.Reviewed != at {
+			at = ""
+		}
+		refs = refs || f.Refs != ""
+	}
+	fields := []string{"key", "fact", "exception", "source", "test"}
+	if at == "" {
+		fields = append(fields, "reviewed_at")
+	}
+	if refs {
+		fields = append(fields, "refs")
+	}
+	rows := make([][]string, 0, len(r.Facts))
+	for _, f := range r.Facts {
+		row := []string{f.Key, f.Fact, f.Exception, f.Source, f.Test}
+		if at == "" {
+			row = append(row, f.Reviewed)
+		}
+		if refs {
+			row = append(row, f.Refs)
+		}
+		rows = append(rows, row)
+	}
+	return struct {
+		Mode   string     `json:"mode"`
+		At     string     `json:"reviewed_at,omitempty"`
+		Fields []string   `json:"fields"`
+		Rows   [][]string `json:"reviewed"`
+	}{r.Mode, at, fields, rows}
 }

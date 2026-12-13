@@ -82,7 +82,7 @@ func TestProjectMCP(t *testing.T) {
 	for _, c := range []struct{ task, dir, want string }{
 		{"Fix typo", cwd, "{}"},
 		{"This session is restricted to alpha/orders. Check event policy.\r\n[Arturito task]\r\nWrite a haiku", cwd, "{}"},
-		{"Check order event", cwd, "UserPromptSubmit"},
+		{"Check order event", cwd, "{}"},
 		{"Check order event", dir, "checkout mismatch"},
 	} {
 		result, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "arturito_prompt", Arguments: submitInput{Prompt: c.task, CWD: c.dir}})
@@ -217,7 +217,7 @@ func TestDistributedProjectCLIAndMCP(t *testing.T) {
 	}
 	hookBytes, _ := json.Marshal(hookRes.StructuredContent)
 	if !strings.Contains(string(hookBytes), "orders.v1.outbox") || !strings.Contains(string(hookBytes), "needs_test") {
-		t.Fatal("expected preloaded observed rule in registered repo CWD:", string(hookBytes))
+		t.Fatal("expected observed warning in registered repo CWD:", string(hookBytes))
 	}
 
 	// Newly added schema triggers explicit drift alert inside arturito_prompt without restarting MCP!
@@ -376,22 +376,42 @@ func TestAuditRegressionCrossRepoAndSessionDedup(t *testing.T) {
 		t.Fatal("cross-project leak from server CWD:", betaOut)
 	}
 
-	// Finding 3: Session-scoped deduplication in authorized alphaRepo.
-	turn1 := callHook(submitInput{Prompt: "Order retries v1", CWD: alphaRepo, SessionID: "s1"})
+	// A normal session gets warnings only. It cannot infer what Codex remembers.
+	quiet := submitInput{Prompt: "Order retries v1", CWD: alphaRepo, SessionID: "quiet"}
+	for _, in := range []submitInput{quiet, quiet, {Prompt: "Order retries v1", CWD: alphaRepo}} {
+		if got := callHook(in); got != "{}" {
+			t.Fatal("unexpected prompt payload", got)
+		}
+	}
+	nested := filepath.Join(alphaRepo, "nested")
+	if err := os.MkdirAll(filepath.Join(nested, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got := callHook(submitInput{Prompt: "order retries", CWD: nested}); !strings.Contains(got, "checkout mismatch") {
+		t.Fatal(got)
+	}
+	zero, one := 0, 1
+	// Explicit preloading requires a known compaction generation to reuse.
+	for i := 0; i < 2; i++ {
+		if got := callHook(submitInput{Prompt: "Order retries v1", CWD: alphaRepo, Preload: true, SessionID: "no-generation"}); !strings.Contains(got, "Retry three times") {
+			t.Fatal(got)
+		}
+	}
+	turn1 := callHook(submitInput{Prompt: "Order retries v1", CWD: alphaRepo, SessionID: "s1", Preload: true, CompactionSeq: &zero})
 	if !strings.Contains(turn1, "Retry three times") {
 		t.Fatal("expected full preload on turn 1:", turn1)
 	}
-	turn2 := callHook(submitInput{Prompt: "Order retries v1", CWD: alphaRepo, SessionID: "s1"})
+	turn2 := callHook(submitInput{Prompt: "Order retries v1", CWD: alphaRepo, SessionID: "s1", Preload: true, CompactionSeq: &zero})
 	if !strings.Contains(turn2, "Reuse earlier session evidence") || len(turn2) >= len(turn1)/2 {
 		t.Fatal("expected compact reuse notice on turn 2:", turn2)
 	}
 	// Context compaction invalidates reuse and re-sends full payload!
-	afterCompact := callHook(submitInput{Prompt: "Order retries v1", CWD: alphaRepo, SessionID: "s1", CompactionSeq: 1})
+	afterCompact := callHook(submitInput{Prompt: "Order retries v1", CWD: alphaRepo, SessionID: "s1", Preload: true, CompactionSeq: &one})
 	if !strings.Contains(afterCompact, "Retry three times") {
 		t.Fatal("expected full preload after compaction:", afterCompact)
 	}
 	// Different session never reuses s1's cache!
-	otherSess := callHook(submitInput{Prompt: "Order retries v1", CWD: alphaRepo, SessionID: "s2"})
+	otherSess := callHook(submitInput{Prompt: "Order retries v1", CWD: alphaRepo, SessionID: "s2", Preload: true, CompactionSeq: &zero})
 	if !strings.Contains(otherSess, "Retry three times") {
 		t.Fatal("expected full preload for distinct session:", otherSess)
 	}
@@ -399,7 +419,17 @@ func TestAuditRegressionCrossRepoAndSessionDedup(t *testing.T) {
 	if err := os.WriteFile(srcFile, []byte("package alpha // 1 retry"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	staleOut := callHook(submitInput{Prompt: "Order retries v1", CWD: alphaRepo, SessionID: "s1", CompactionSeq: 1})
+	for _, task := range []string{"Now add tests", "Order retries v1"} {
+		quiet.Prompt = task
+		got := callHook(quiet)
+		if !strings.Contains(got, "orders.v1.retry stale") || strings.Contains(got, "Retry three times") {
+			t.Fatal(got)
+		}
+	}
+	if got := callHook(submitInput{Prompt: "Now add tests", CWD: alphaRepo, SessionID: "other"}); got != "{}" {
+		t.Fatal("unrelated session saw previous keys", got)
+	}
+	staleOut := callHook(submitInput{Prompt: "Order retries v1", CWD: alphaRepo, SessionID: "s1", Preload: true, CompactionSeq: &one})
 	if !strings.Contains(staleOut, `\"state\":\"stale\"`) || strings.Contains(staleOut, "Reuse earlier") {
 		t.Fatal("expected stale warning, got:", staleOut)
 	}

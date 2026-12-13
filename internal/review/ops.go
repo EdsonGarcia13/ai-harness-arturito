@@ -210,8 +210,10 @@ func AddRule(profilePath string, in AddRuleInput) (RuleOpResult, error) {
 	var oldFact string
 	if rawPrev, err := os.ReadFile(dest); err == nil {
 		var prev memoryRecord
-		_ = json.Unmarshal(rawPrev, &prev)
-		prevStatus := prev.Status
+		if json.Unmarshal(rawPrev, &prev) != nil || prev.Scope != p.memoryID || prev.Key != key {
+			return RuleOpResult{}, errors.New("existing record is invalid or belongs to another scope")
+		}
+		prevStatus := strings.ToLower(strings.TrimSpace(prev.Status))
 		if prevStatus == "" {
 			prevStatus = "reviewed"
 		}
@@ -222,6 +224,8 @@ func AddRule(profilePath string, in AddRuleInput) (RuleOpResult, error) {
 			return RuleOpResult{}, fmt.Errorf("refusing to downgrade reviewed rule %q to observed without --allow-downgrade", key)
 		}
 		oldFact = prev.Fact
+	} else if !os.IsNotExist(err) {
+		return RuleOpResult{}, err
 	}
 	if err := writeJSONFile(dest, record); err != nil {
 		return RuleOpResult{}, err
@@ -265,6 +269,9 @@ func RefreshRule(profilePath string, in RefreshRuleInput) (RuleOpResult, error) 
 	}
 	newFact := strings.TrimSpace(in.NewFact)
 	newExc := strings.TrimSpace(in.NewException)
+	if in.MeaningUnchanged && (newFact != "" || newExc != "") {
+		return RuleOpResult{}, errors.New("choose either --unchanged or revised wording")
+	}
 	if !in.MeaningUnchanged && newFact == "" && newExc == "" {
 		return RuleOpResult{}, fmt.Errorf("cannot blindly refresh %q: inspect the diff and pass --unchanged (if the rule meaning still holds) or --fact/--exception to update its wording", k)
 	}
@@ -282,6 +289,9 @@ func RefreshRule(profilePath string, in RefreshRuleInput) (RuleOpResult, error) 
 	var r memoryRecord
 	if err := json.Unmarshal(raw, &r); err != nil || r.Scope != p.memoryID || r.Key != k {
 		return RuleOpResult{}, fmt.Errorf("%s: invalid or wrong-scope rule file", k)
+	}
+	if !in.MeaningUnchanged && (newFact == "" || newFact == r.Fact) && (newExc == "" || newExc == r.Exception) {
+		return RuleOpResult{}, errors.New("identical wording requires explicit --unchanged after review")
 	}
 	srcFile, ok := p.resolveRecordFile(r.SourceRepo, r.Source.File)
 	if !ok {

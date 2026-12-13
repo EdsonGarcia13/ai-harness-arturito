@@ -44,7 +44,7 @@ Built-in AI agent memory stores prose that silently rots as code changes. Arturi
 | **New schemas added by other teams** | Single-file notes never notice `OrderCancelled.v2.avsc` appeared. | **Glob `watches`** hash entire schema/consumer folders (`added`, `modified`, `removed`) + `sync --fetch` checks remote git drift. |
 | **Silent version mix-ups** | Vector search blurs `OrderConfirmed.v1` into `v2`. | `exact: true` & version-aware routing refuse silent version substitution. |
 | **Repeating the same prompts** | Copy-pasting migration checklists across repos and tickets. | Portable [Skills](.agents/skills/) (`sync-to-kafka`, `legacy-characterize`, `lang-migration`) travel across agents. |
-| **Wasted tokens on trivial edits** | Always-on context dumps bloat every turn. | `route_context` / prompt hook returns `skip` on editorial/generic tasks and preloads compact verified JSON only when needed. |
+| **Wasted tokens on trivial edits** | Always-on context dumps bloat every turn. | Use the CLI for missing facts. The default prompt hook emits warnings only. |
 
 ---
 
@@ -281,7 +281,7 @@ Add `repos`, `watches`, and custom domain `aliases` to `my-project.profile.json`
 ```
 
 ### 4. Plug into your AI coding agent (CLI-first or MCP)
-- **CLI + Skills (lowest token cost):** Copy `.agents/skills/` into your workspace and let the agent run `harness` commands in the terminal only when unresolved rules or cross-service dependencies matter — **0 permanent MCP tool-schema tokens** on routine turns.
+- **CLI + Skills:** Copy `.agents/skills/` into your workspace and let the agent run `harness` commands in the terminal only when unresolved rules or cross-service dependencies matter — **0 permanent MCP tool-schema tokens** on routine turns.
 - **MCP over stdio (when you want native tool calls or prompt hook):** Configure your MCP client with:
   - **Command:** absolute path to `bin/harness` (or `bin/harness.exe`)
   - **Args:** `mcp --profile /absolute/path/to/my-project.profile.json`
@@ -290,14 +290,28 @@ Add `repos`, `watches`, and custom domain `aliases` to `my-project.profile.json`
 
 ---
 
+### Reuse context safely
+
+Start with a short description of the missing project constraint. Use only a registered profile.
+
+```sh
+echo 'Check order retries v1' | harness route --compact --profile /path/to/pilot.profile.json
+```
+
+A clean match returns a table of reviewed rows with field names, exceptions, citations and review times. An uncertain result keeps the full status for each selected key. Reuse current evidence already in the conversation. Look up missing facts again after context loss. A change to a linked source or test requires verification.
+
+The optional `arturito_prompt` MCP handler receives `prompt`, `cwd` and optionally `session_id`. Its default output is empty on clean turns. A persistent server can check up to 16 previously matched rule fingerprints per session and profile, including on follow-ups without a topic. It stores no conversation or rule text in this tracker. Explicit opt-outs skip validation. A server restart, profile switch or missing session ID limits continuity. A silent hook cannot establish that the model remembers a fact.
+
+Only hosts that explicitly request `preload: true` receive rule text from the hook. Reuse notices in that mode require both a session ID and an explicit nonnegative `compaction_seq` updated by the host on context loss. Never invent a sequence number. Keep separate conversations and servers for different contracts.
+
 ## ⚡ CLI-First vs. MCP (Saving Tokens)
 
 Both interfaces execute the exact same Go code in `internal/review`. Pick the mode that fits your token budget:
 
 | Mode | Token Profile | Best For |
 | --- | --- | --- |
-| **CLI + Skills only** | **Zero idle overhead** — no MCP tool schemas sent on routine turns; compact JSON output only when called | Day-to-day coding where most edits are local and you only query Arturito before touching legacy boundaries or Kafka contracts |
-| **MCP (`--profile`)** | Small tool schema per turn; `route_context` / `arturito_prompt` skips trivial prompts and preloads up to 4 verified rules in 1 step | Heavy multi-repo migrations or clients without shell access where native structured tool calls & automatic prompt-hook preloading shine |
+| **CLI + Skills only** | No persistent MCP schemas. Tool calls and returned evidence still consume context. | Routine work in a trusted checkout |
+| **MCP (`--profile`)** | The optional prompt hook stays silent on clean turns. Explicit lookup tools return evidence. | Structured searches, impact analysis and hosts without shell access |
 
 ---
 
@@ -307,7 +321,7 @@ Both interfaces execute the exact same Go code in `internal/review`. Pick the mo
 
 | Purpose | CLI Command (`--profile <file>`) | MCP Tool |
 | --- | --- | --- |
-| **Smart task routing & preload** | `echo "task" \| harness route` | `route_context` / `arturito_prompt` |
+| **Select evidence on demand** | `echo "task" \| harness route --compact --profile <file>` | `route_context` |
 | **Distributed sync + Kafka blast radius** | `harness impact <service\|topic\|event>` | `trace_impact` *(when `topology` set)* |
 | **Verify approved rules by key / prefix** | `harness recall 'orders.*' [--after KEY]` | `recall_reviewed` |
 | **Exact heading or fast keyword lookup** | `harness ask "OrderPlaced.v1" --exact \| --keywords` | `ask_project` |
