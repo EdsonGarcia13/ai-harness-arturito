@@ -13,7 +13,7 @@
 [![Local-First](https://img.shields.io/badge/mode-local--first%20%7C%20zero--cloud-14B8A6)](docs/distributed-workflow.md)
 [![MIT License](https://img.shields.io/badge/license-MIT-22C55E.svg)](LICENSE)
 
-[Why Arturito](#-why-arturito) · [How It Works](#-how-it-works) · [Drift Protection](#-how-arturito-prevents-stale-context) · [Installation](#-installation) · [5-Min Quickstart](#-5-minute-quickstart) · [CLI vs MCP](#-cli-first-vs-mcp-saving-tokens) · [Playbooks](#-reusable-migration-playbooks) · [Offline Demo](#-try-the-offline-one-cent-demo)
+[Preview](#-quick-preview) · [Why Arturito](#-why-arturito) · [How It Works](#-how-it-works) · [Drift Protection](#-how-arturito-prevents-stale-context) · [Installation](#-installation) · [5-Min Quickstart](#-5-minute-quickstart) · [CLI vs MCP](#-cli-first-vs-mcp-saving-tokens) · [Playbooks](#-reusable-migration-playbooks) · [Offline Demo](#-try-the-offline-one-cent-demo)
 
 </div>
 
@@ -33,6 +33,16 @@ Arturito is a compact, local-first plug-in harness built in Go. Plug it into <st
 
 ---
 
+## 🎬 Quick Preview
+
+<div align="center">
+  <img src="docs/assets/arturito-preview.gif" alt="Arturito 20-Second Reels Preview: Auto-Discovery, Token Savings, 1-Call Kafka Blast Radius, 1-Hop Neighbor Rules & SHA-256 Drift Guard" width="100%" />
+  <br/>
+  <sub><em>20-second loop: Repo Auto-Discovery (Kafka · Avro · Liquibase · MongoDB · REST) → Smart Preload (−80% repeated tokens) → 1-Call Blast Radius + 1-Hop Neighbor Rules + Vault Contract Refs → SHA-256 Drift Halt.</em></sub>
+</div>
+
+---
+
 ## ⚡ Why Arturito?
 
 Built-in AI agent memory stores prose that silently rots as code changes. Arturito verifies every rule and contract against **real files on disk** before handing it to your AI agent.
@@ -40,10 +50,10 @@ Built-in AI agent memory stores prose that silently rots as code changes. Arturi
 | Pain Point on Legacy & Distributed Projects | Without Arturito | With Arturito |
 | --- | --- | --- |
 | **Stale AI memory** | Agent confidently applies a 3-week-old rule and ships a regression. | Every rule pins `source` + `test` **SHA-256 digests** — changed code flips to `stale` automatically. |
-| **Multi-repo Kafka migrations** | Agent burns 20+ grep/read calls and still misses consumers in other repos. | **1 call** to `trace_impact` maps upstream sync callers, Kafka producers/consumers, DLQ/idempotency gaps & linked rules. |
+| **Multi-repo Kafka migrations** | Agent burns 20+ grep/read calls and still misses consumers in other repos. | **1 call** to `trace_impact` maps upstream sync callers, Kafka producers/consumers, 1-hop neighbor rules, exact vault contract refs & EDA warnings. |
 | **New schemas added by other teams** | Single-file notes never notice `OrderCancelled.v2.avsc` appeared. | **Glob `watches`** hash entire schema/consumer folders (`added`, `modified`, `removed`) + `sync --fetch` checks remote git drift. |
 | **Silent version mix-ups** | Vector search blurs `OrderConfirmed.v1` into `v2`. | `exact: true` & version-aware routing refuse silent version substitution. |
-| **Repeating the same prompts** | Copy-pasting migration checklists across repos and tickets. | Portable [Skills](.agents/skills/) (`sync-to-kafka`, `legacy-characterize`, `lang-migration`) travel across agents. |
+| **Repeating the same prompts** | Copy-pasting migration & review checklists across repos and tickets. | Portable [Skills](.agents/skills/) (`arturito`, `code-review`, `sync-to-kafka`, `legacy-characterize`, `lang-migration`) travel across agents. |
 | **Wasted tokens on trivial edits** | Always-on context dumps bloat every turn. | Reuse verified evidence and query the CLI for missing facts. Prompt hooks are off by default. |
 
 ---
