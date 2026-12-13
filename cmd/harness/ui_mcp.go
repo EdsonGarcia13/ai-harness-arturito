@@ -187,6 +187,24 @@ func registerPluginUIApp(server *mcp.Server, host *pluginHost) {
 		out, err := host.AddRepo(ctx, in)
 		return nil, out, err
 	})
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "arturito_app_pick_directory",
+		Description: "App-only native OS folder picker so the human operator can browse for a local repository directory.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+		Meta:        arturitoAppOnlyMeta(),
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in pickPathInput) (*mcp.CallToolResult, pickPathResult, error) {
+		out, err := pickNativeDirectory(ctx, in.Title)
+		return nil, out, err
+	})
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "arturito_app_pick_file",
+		Description: "App-only native OS file picker so the human operator can browse for an existing .profile.json file.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+		Meta:        arturitoAppOnlyMeta(),
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in pickPathInput) (*mcp.CallToolResult, pickPathResult, error) {
+		out, err := pickNativeProfileFile(ctx, in.Title)
+		return nil, out, err
+	})
 }
 
 func resolvePluginProfile(pluginData string) (string, error) {

@@ -275,7 +275,8 @@ function renderDashboard(d: DashboardData): void {
         ? `<div class="panel-box">
             <div class="panel-row">
               <input id="inp-link-name" class="inp inp-sm" type="text" placeholder="Short name (optional)" />
-              <input id="inp-link-path" class="inp" type="text" placeholder="Full path to existing .profile.json" />
+              <input id="inp-link-path" class="inp" type="text" placeholder="Select or paste existing .profile.json" />
+              <button class="btn" id="btn-link-browse">Browse...</button>
               <button class="btn btn-primary" id="btn-link-go">Link &amp; Select</button>
               <button class="btn" id="btn-panel-cancel">Cancel</button>
             </div>
@@ -286,12 +287,13 @@ function renderDashboard(d: DashboardData): void {
       activePanel === "repo"
         ? `<div class="panel-box">
             <div class="panel-row">
-              <input id="inp-repo-path" class="inp" type="text" placeholder="Full path to local repo (e.g. C:\\work\\orders-service)" />
+              <input id="inp-repo-path" class="inp" type="text" placeholder="Select or paste local repo folder" />
+              <button class="btn" id="btn-repo-browse">Browse...</button>
               <input id="inp-repo-name" class="inp inp-sm" type="text" placeholder="Short name (optional)" />
               <button class="btn btn-primary" id="btn-repo-go">Add &amp; Auto-Scan</button>
               <button class="btn" id="btn-panel-cancel">Cancel</button>
             </div>
-            <div class="muted">Auto-registers the repo, detects language &amp; Kafka/schema watches, and adds a starter entry to topology.json.</div>
+            <div class="muted">Auto-registers the repo, detects language &amp; Kafka/SQL/Mongo/REST watches, and adds a starter entry to topology.json.</div>
             ${panelError ? `<div class="err-inline">${esc(panelError)}</div>` : ""}
           </div>`
         : "";
@@ -371,6 +373,67 @@ function renderDashboard(d: DashboardData): void {
     activePanel = activePanel === "repo" ? "none" : "repo";
     renderDashboard(d);
     document.getElementById("inp-repo-path")?.focus();
+  });
+  document.getElementById("btn-repo-browse")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget as HTMLButtonElement;
+    btn.disabled = true;
+    btn.textContent = "Opening...";
+    try {
+      const res = await app.callServerTool({
+        name: "arturito_app_pick_directory",
+        arguments: { title: "Select local repository folder" },
+      });
+      if (res.isError) {
+        panelError = extractToolError(res);
+        renderDashboard(d);
+        return;
+      }
+      const picked = res.structuredContent as { path?: string; cancelled?: boolean } | undefined;
+      if (picked?.path) {
+        const pathInput = document.getElementById("inp-repo-path") as HTMLInputElement | null;
+        const nameInput = document.getElementById("inp-repo-name") as HTMLInputElement | null;
+        if (pathInput) pathInput.value = picked.path;
+        if (nameInput && !nameInput.value.trim()) {
+          const base = picked.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "";
+          nameInput.value = base;
+        }
+      }
+    } catch (err) {
+      panelError = String(err);
+      renderDashboard(d);
+      return;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Browse...";
+    }
+  });
+  document.getElementById("btn-link-browse")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget as HTMLButtonElement;
+    btn.disabled = true;
+    btn.textContent = "Opening...";
+    try {
+      const res = await app.callServerTool({
+        name: "arturito_app_pick_file",
+        arguments: { title: "Select Arturito profile (.profile.json)" },
+      });
+      if (res.isError) {
+        panelError = extractToolError(res);
+        renderDashboard(d);
+        return;
+      }
+      const picked = res.structuredContent as { path?: string; cancelled?: boolean } | undefined;
+      if (picked?.path) {
+        const pathInput = document.getElementById("inp-link-path") as HTMLInputElement | null;
+        if (pathInput) pathInput.value = picked.path;
+      }
+    } catch (err) {
+      panelError = String(err);
+      renderDashboard(d);
+      return;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Browse...";
+    }
   });
   document.getElementById("btn-repo-go")?.addEventListener("click", async () => {
     const path = (document.getElementById("inp-repo-path") as HTMLInputElement | null)?.value?.trim() || "";
