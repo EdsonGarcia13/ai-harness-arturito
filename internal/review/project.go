@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -20,12 +21,13 @@ import (
 var projectEncoder string
 
 type Project struct {
-	memoryDir string
-	memoryID  string
-	root      *os.Root
-	notes     Notes
-	cache     string
-	checks    []SourceCheck
+	keywordsOnly bool
+	memoryDir    string
+	memoryID     string
+	root         *os.Root
+	notes        Notes
+	cache        string
+	checks       []SourceCheck
 }
 
 type profile struct {
@@ -59,8 +61,8 @@ func OpenProject(file string) (*Project, error) {
 	var cfg profile
 	dec := json.NewDecoder(bytes.NewReader(bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf"))))
 	dec.DisallowUnknownFields()
-	if err != nil || len(raw) > 8192 || dec.Decode(&cfg) != nil || dec.Decode(new(any)) != io.EOF || strings.TrimSpace(cfg.Vault) == "" || (cfg.Model != "" && cfg.Model != "gemma2") {
-		return nil, errors.New("invalid profile: specify vault, optional model gemma2, cache and checks")
+	if err != nil || len(raw) > 8192 || dec.Decode(&cfg) != nil || dec.Decode(new(any)) != io.EOF || strings.TrimSpace(cfg.Vault) == "" || (cfg.Model != "" && cfg.Model != "gemma2" && cfg.Model != "none") {
+		return nil, errors.New("invalid profile: specify vault, optional model gemma2 or none, cache and checks")
 	}
 	dir := filepath.Dir(path)
 	if !filepath.IsAbs(cfg.Vault) {
@@ -73,7 +75,7 @@ func OpenProject(file string) (*Project, error) {
 	if rel, e := filepath.Rel(vault, dir); e == nil && filepath.IsLocal(rel) {
 		return nil, errors.New("keep profiles outside the vault")
 	}
-	p := &Project{checks: cfg.Checks}
+	p := &Project{checks: cfg.Checks, keywordsOnly: cfg.Model == "none"}
 	if cfg.Memory != "" {
 		if !memoryIDPattern.MatchString(cfg.Memory) {
 			return nil, errors.New("invalid memory scope")
@@ -88,7 +90,7 @@ func OpenProject(file string) (*Project, error) {
 		return nil, err
 	}
 	scope := path + "\x00" + vault
-	if cfg.Cache {
+	if cfg.Cache && !p.keywordsOnly {
 		folder := filepath.Join(dir, ".arturito-cache")
 		if rel, e := filepath.Rel(folder, vault); e == nil && filepath.IsLocal(rel) {
 			return nil, errors.New("vault overlaps cache directory")
@@ -142,6 +144,7 @@ type EvidencePage struct {
 	More    bool      `json:"more"`
 }
 type Stats struct {
+	Keywords bool `json:"keywords,omitempty"`
 	Exact    bool `json:"exact_heading,omitempty"`
 	Computed int  `json:"computed"`
 	Windows  int  `json:"windows"`
@@ -157,25 +160,35 @@ type retrievalMode int
 const (
 	hybrid retrievalMode = iota
 	exactOnly
+	keywordsOnly
 	semantic
 	indexOnly
 )
 
 type ProjectQuery struct {
-	Query string `json:"query" jsonschema:"Project question or a known Markdown heading"`
-	Exact bool   `json:"exact,omitempty" jsonschema:"Only return a unique matching heading. Never substitute a related event or version."`
+	Keywords bool   `json:"keywords,omitempty" jsonschema:"For discovery by terms without model inference. Do not combine with exact."`
+	Query    string `json:"query" jsonschema:"Project question or a known Markdown heading"`
+	Exact    bool   `json:"exact,omitempty" jsonschema:"Only return a unique matching heading. Never substitute a related event or version."`
 }
 
 func (p *Project) Ask(ctx context.Context, in ProjectQuery) (EvidencePage, Stats, error) {
+	if in.Keywords && in.Exact {
+		return EvidencePage{}, Stats{}, errors.New("choose either exact or keywords")
+	}
 	mode := hybrid
 	if in.Exact {
 		mode = exactOnly
+	} else if in.Keywords || p.keywordsOnly {
+		mode = keywordsOnly
 	}
 	return p.retrieve(ctx, SearchInput{Query: in.Query}, mode)
 }
 
 // Index updates the local cache without issuing a query or returning note text.
 func (p *Project) Index(ctx context.Context) (Stats, error) {
+	if p.keywordsOnly {
+		return Stats{}, errors.New("keyword profiles do not use a vector index")
+	}
 	if p.cache == "" {
 		return Stats{}, errors.New("index requires a profile with cache enabled")
 	}
@@ -198,11 +211,11 @@ func (p *Project) retrieve(ctx context.Context, in SearchInput, mode retrievalMo
 		if s.body == "" || len(parts) > 4096 {
 			return
 		}
-		if (mode == hybrid || mode == exactOnly) && strings.EqualFold(s.heading, strings.TrimSpace(in.Query)) {
+		if (mode == hybrid || mode == exactOnly || mode == keywordsOnly) && strings.EqualFold(s.heading, strings.TrimSpace(in.Query)) {
 			exact = append(exact, [3]int{len(parts), 0, len([]rune(s.body))})
 		}
 		parts = append(parts, s)
-		if mode == exactOnly {
+		if mode == exactOnly || mode == keywordsOnly {
 			return
 		}
 		title := strings.TrimSuffix(filepath.Base(s.source), filepath.Ext(s.source)) + " / " + s.heading
@@ -223,6 +236,26 @@ func (p *Project) retrieve(ctx context.Context, in SearchInput, mode retrievalMo
 	}
 	if mode == exactOnly {
 		return page, Stats{}, nil
+	}
+	if mode == keywordsOnly {
+		q := terms(in.Query)
+		if len(q) == 0 {
+			return page, Stats{}, errors.New("provide at least one keyword")
+		}
+		var ranked [][3]int
+		scores := make([]int, len(parts))
+		for i, part := range parts {
+			scores[i] = keywordScore(q, part)
+			if scores[i] > 0 {
+				ranked = append(ranked, [3]int{i, 0, len([]rune(part.body))})
+			}
+		}
+		sort.SliceStable(ranked, func(i, j int) bool { return scores[ranked[i][0]] > scores[ranked[j][0]] })
+		if err := p.CheckSources(); err != nil {
+			return page, Stats{}, err
+		}
+		out, err := evidence(in.Query, parts, ranked)
+		return out, Stats{Keywords: true}, err
 	}
 	if !ModelConfigured() {
 		return page, Stats{}, errors.New("configure local Python and EmbeddingGemma 2 paths for semantic retrieval")

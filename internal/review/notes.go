@@ -150,6 +150,20 @@ func (p part) hit() Hit {
 	return Hit{p.source, h, p.ref, s, h != p.heading || s != p.body}
 }
 
+func keywordScore(q map[string]bool, p part) int {
+	title, words := terms(p.heading), terms(p.body)
+	score := 0
+	for w := range q {
+		if title[w] {
+			score += 2
+		}
+		if words[w] {
+			score++
+		}
+	}
+	return score
+}
+
 func (n Notes) Find(in SearchInput) (Hits, error) {
 	q := terms(in.Query)
 	if len(q) == 0 {
@@ -162,16 +176,7 @@ func (n Notes) Find(in SearchInput) (Hits, error) {
 	var top []candidate
 	out := Hits{Matches: []Hit{}}
 	err := n.walk(func(p part) {
-		title, words := terms(p.heading), terms(p.body)
-		score := 0
-		for w := range q {
-			if title[w] {
-				score += 2
-			}
-			if words[w] {
-				score++
-			}
-		}
+		score := keywordScore(q, p)
 		if score == 0 {
 			return
 		}

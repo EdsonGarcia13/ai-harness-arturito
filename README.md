@@ -100,20 +100,42 @@ Use stable, unique headings for event IDs, decisions, and business rules. An exa
 
 Use `--exact` or `ask_project` with `{"query":"OrderConfirmed.v1","exact":true}` to require a unique heading. Matching ignores case and surrounding whitespace. A missing heading returns zero matches and duplicate headings raise an error. This path works without the embedding model. Omit the flag to allow hybrid search when there is no heading match.
 
-Project MCP exposes `ask_project` and `read_section` by default. A profile with [reviewed memory](#reviewed-memory) also exposes `recall_reviewed`. Restart to change profiles. Three previews share a 1,600-byte compact JSON budget. Use the returned ref and offset to read a detail page of up to 600 characters. Project scans are limited to 500 Markdown files, 512 KiB each, 8 MiB total and 4,096 nonempty sections or model windows. The encoder timeout is three minutes for queries and 30 minutes for explicit indexing. Split large projects by domain.
+Project MCP exposes `ask_project` and `read_section` by default. A profile with [reviewed memory](#reviewed-memory) also exposes `recall_reviewed`, `route_context` and the optional `arturito_prompt` hook handler. Restart to change profiles. Three previews share a 1,600-byte compact JSON budget. Use the returned ref and offset to read a detail page of up to 600 characters. Project scans are limited to 500 Markdown files, 512 KiB each, 8 MiB total and 4,096 nonempty sections or model windows. The encoder timeout is three minutes for queries and 30 minutes for explicit indexing. Split large projects by domain.
 
 Caching is opt-in. `index` needs caching and returns counts only. It can warm the cache before the first question. Each successful index or hybrid search rescans current notes, computes only missing window vectors and prunes unused entries. Queries are never cached. Stats on stderr distinguish exact matches and newly computed vectors. SQLite files in `.arturito-cache` beside the profile are partitioned by profile path, vault and model. They contain sensitive unencrypted digests and vectors. Retire old caches explicitly. A profile does not isolate other local users or tools. Hosted clients can receive retrieved text.
+
+### Fast term search
+
+Use `harness ask --profile /path/to/pilot.profile.json --keywords -- "outbox relay"` or `ask_project` with `{"query":"outbox relay","keywords":true}` for inexpensive discovery. This mode uses the existing Go term scorer, favors heading hits and skips Python and model inference. A profile with `"model":"none"` selects this behavior by default and disables vector indexing. Other profiles still use Gemma for general questions. Encoder failures remain visible. Use `--exact` alone when looking up a specific version. Keyword hits can include other versions.
 
 ### Reviewed memory
 
 For an opt-in local profile, the operator sets `memory` to a unique random 32-character lowercase hexadecimal identifier and maintains a trusted directory `memory/<identifier>/approved` beside the profile, outside the vault and Git. The Go API is read-only. Keep draft and rejected records outside both the approved directory and the Markdown vault.
 
+#### Select context for a task
+
+```sh
+echo 'Review order retries v1' | harness route --profile /path/to/pilot.profile.json
+```
+
+The equivalent MCP call is `route_context` with `{"task":"Review order retries v1"}`. The selector matches a domain and topic against approved key names such as `orders.v1.retry`, using limited English and Spanish aliases. It skips model inference. Keep the task under 32 KiB. A host can use the result to decide what to include.
+
+- `skip` adds no evidence for a self-contained task.
+- `preload` supplies up to four reviewed rules within 3,200 bytes of compact JSON. Reuse their exceptions and citations.
+- `verify` withholds invalid claims. Check their sources before use.
+- `mcp` leaves unresolved questions to scoped discovery. Confirm ambiguous versions before selecting one.
+
+The optional `arturito_prompt` handler accepts a host's `prompt` and `cwd` for a `UserPromptSubmit` hook. Start the local MCP process in the trusted project root. A different working directory suppresses enrichment. Enable this only when the operator approves passing the entire prompt to that server and selected evidence to the host. No hook is installed automatically. Routing is heuristic and can miss constraints. Verify consequential behavior against the code and tests.
+
+#### Look up reviewed keys
+
 ```sh
 harness recall --profile /path/to/pilot.profile.json -- 'orders.*'
+harness recall --profile /path/to/pilot.profile.json --after orders.v1.retry -- 'orders.*'
 harness recall --profile /path/to/pilot.profile.json -- 'orders.v1.retry,orders.v1.replay'
 ```
 
-The corresponding MCP input is `{"keys":"orders.v1.retry,orders.v1.replay"}`. A prefix returns up to 12 names only. Exact lookup checks up to six keys without an encoder. Each trusted `<key>.json` contains the matching `scope` and `key`, a concise `fact`, its `exception`, an RFC 3339 `reviewed` timestamp, and distinct `source` and `test` objects. Each object uses a repository-relative display `name`, absolute `file` and reviewed `sha256`. These files are local operator state. Restrict write access to the operator.
+The corresponding MCP input is `{"keys":"orders.v1.retry,orders.v1.replay"}`. A prefix returns up to 12 names only. If `more` is true, pass the returned `next_after` as `--after` or the MCP field `after` with the same prefix. Exact lookup checks up to six keys without an encoder. Each trusted `<key>.json` contains the matching `scope` and `key`, a concise `fact`, its `exception`, an RFC 3339 `reviewed` timestamp, and distinct `source` and `test` objects. Each object uses a repository-relative display `name`, absolute `file` and reviewed `sha256`. These files are local operator state. Restrict write access to the operator.
 
 Only `reviewed` results return claims. A missing record, invalid record or changed input returns `missing`, `unverified` or `stale` respectively. Project-wide source check errors block the request. A matching digest confirms the reviewed file bytes. Check that the cited test passes, the rule applies and the implementation is deployed before claiming those outcomes.
 

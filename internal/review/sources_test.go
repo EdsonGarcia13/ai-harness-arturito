@@ -39,6 +39,9 @@ func TestExactProjectLookupAndStaleEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	put(t, src, "schema2")
+	if got, _, err := p.Ask(t.Context(), ProjectQuery{Query: "eventId", Keywords: true}); err == nil || len(got.Matches) > 0 {
+		t.Fatal("stale keyword result")
+	}
 	if _, err := p.Read(ref); err == nil || !strings.Contains(err.Error(), "contract") {
 		t.Fatal(err)
 	}
@@ -55,6 +58,35 @@ func TestExactProjectLookupAndStaleEvidence(t *testing.T) {
 	put(t, filepath.Join(vault, "ambiguous.md"), "# OrderCreated.v1\nDifferent policy.")
 	if _, _, err := p.Ask(t.Context(), q); err == nil || !strings.Contains(err.Error(), "ambiguous") {
 		t.Fatal(err)
+	}
+}
+
+func TestKeywordProfile(t *testing.T) {
+	t.Setenv("ARTURITO_PYTHON", "")
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "notes"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(dir, "notes", "orders.md"), "# Other\nRetry.\n# Retry limits\nRetry four times unless replaying.\n# Retry fallback\nNotify the owner.\n# Delivery\nRetry safely.")
+	p := openFixture(t, dir, "offline", `{"vault":"notes","model":"none","cache":true}`)
+	out, stats, err := p.Ask(t.Context(), ProjectQuery{Query: "retry"})
+	if err != nil || !stats.Keywords || stats.Computed != 0 || len(out.Matches) != 3 || !out.More || out.Matches[0].Heading != "Retry limits" {
+		t.Fatal(out, stats, err)
+	}
+	if _, err := p.Read(SectionInput{Ref: out.Matches[0].Ref}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".arturito-cache")); !os.IsNotExist(err) {
+		t.Fatal("unexpected cache")
+	}
+	if _, err := p.Index(t.Context()); err == nil {
+		t.Fatal("keyword profile indexed")
+	}
+	if out, _, err := p.Ask(t.Context(), ProjectQuery{Query: "retry", Exact: true}); err != nil || len(out.Matches) != 0 {
+		t.Fatal("exact fell back")
+	}
+	if _, _, err := p.Ask(t.Context(), ProjectQuery{Query: "retry", Exact: true, Keywords: true}); err == nil {
+		t.Fatal("ambiguous mode")
 	}
 }
 func TestRejectObsoleteProfilesAndInvalidDigests(t *testing.T) {

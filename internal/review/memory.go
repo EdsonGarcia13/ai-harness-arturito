@@ -19,7 +19,8 @@ var (
 )
 
 type RecallInput struct {
-	Keys string `json:"keys" jsonschema:"One to six exact lowercase keys separated by commas such as orders.v1.retry. Use orders.* to discover names only."`
+	Keys  string `json:"keys" jsonschema:"One to six exact lowercase keys separated by commas such as orders.v1.retry. Use orders.* to discover names only."`
+	After string `json:"after,omitempty" jsonschema:"For a prefix query only, pass next_after from the previous page."`
 }
 
 type ReviewedFact struct {
@@ -33,8 +34,9 @@ type ReviewedFact struct {
 }
 
 type RecallResult struct {
-	Facts []ReviewedFact `json:"facts"`
-	More  bool           `json:"more,omitempty"`
+	Facts     []ReviewedFact `json:"facts"`
+	More      bool           `json:"more,omitempty"`
+	NextAfter string         `json:"next_after,omitempty"`
 }
 
 type memoryRecord struct {
@@ -49,6 +51,18 @@ type memoryRecord struct {
 
 func (p *Project) MemoryEnabled() bool { return p.memoryID != "" }
 
+func (p *Project) openMemory() (*os.Root, error) {
+	actual, err := canonical(p.memoryDir)
+	if err != nil || actual != p.memoryDir {
+		return nil, errors.New("approved memory unavailable or redirected")
+	}
+	root, err := os.OpenRoot(actual)
+	if err != nil {
+		return nil, errors.New("cannot open approved memory")
+	}
+	return root, nil
+}
+
 // Recall is deliberately independent of Markdown search. Only the trusted
 // operator's approved directory can supply records. Tool inputs never name paths.
 func (p *Project) Recall(in RecallInput) (RecallResult, error) {
@@ -62,17 +76,13 @@ func (p *Project) Recall(in RecallInput) (RecallResult, error) {
 	if err := p.CheckSources(); err != nil {
 		return out, err
 	}
-	actual, err := canonical(p.memoryDir)
-	if err != nil || actual != p.memoryDir {
-		return out, errors.New("approved memory unavailable or redirected")
-	}
-	root, err := os.OpenRoot(actual)
+	root, err := p.openMemory()
 	if err != nil {
-		return out, errors.New("cannot open approved memory")
+		return out, err
 	}
 	defer root.Close()
 	if prefix, ok := strings.CutSuffix(in.Keys, ".*"); ok {
-		if !validKey(prefix) {
+		if !validKey(prefix) || in.After != "" && (!validKey(in.After) || !strings.HasPrefix(in.After, prefix+".")) {
 			return out, errors.New("provide a domain prefix such as orders.*")
 		}
 		entries, err := fs.ReadDir(root.FS(), ".")
@@ -82,7 +92,7 @@ func (p *Project) Recall(in RecallInput) (RecallResult, error) {
 		out.Facts = []ReviewedFact{}
 		for _, entry := range entries {
 			k, ok := strings.CutSuffix(entry.Name(), ".json")
-			if !ok || !strings.HasPrefix(k, prefix+".") || !validKey(k) {
+			if !ok || !strings.HasPrefix(k, prefix+".") || !validKey(k) || in.After != "" && entry.Name() <= in.After+".json" {
 				continue
 			}
 			item := p.checkedFact(root, k, true)
@@ -91,11 +101,15 @@ func (p *Project) Recall(in RecallInput) (RecallResult, error) {
 			}
 			if len(out.Facts) == 12 {
 				out.More = true
+				out.NextAfter = out.Facts[len(out.Facts)-1].Key
 				break
 			}
 			out.Facts = append(out.Facts, item)
 		}
 		return out, nil
+	}
+	if in.After != "" {
+		return out, errors.New("after requires a prefix query")
 	}
 	seen := map[string]bool{}
 	for _, k := range strings.Split(in.Keys, ",") {

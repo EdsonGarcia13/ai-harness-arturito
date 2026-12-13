@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 
@@ -35,7 +36,8 @@ func command(c *review.Catalog) *cobra.Command {
 	root := &cobra.Command{Use: "harness", Short: "Arturito | Trace services and review fictional refunds", SilenceUsage: true, SilenceErrors: true}
 	root.CompletionOptions.DisableDefaultCmd = true
 	var vault, profile string
-	var stats, exact bool
+	var stats, exact, keywords bool
+	var after string
 	withProject := func(fn func(*review.Project) error) error {
 		if vault != "" || profile == "" {
 			return fmt.Errorf("use --profile alone to select a project")
@@ -50,7 +52,7 @@ func command(c *review.Catalog) *cobra.Command {
 	ask := &cobra.Command{Use: "ask QUERY", Short: "Search one project by terms and local embeddings", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return withProject(func(p *review.Project) error {
-				out, s, err := p.Ask(cmd.Context(), review.ProjectQuery{Query: args[0], Exact: exact})
+				out, s, err := p.Ask(cmd.Context(), review.ProjectQuery{Query: args[0], Exact: exact, Keywords: keywords})
 				if err != nil {
 					return err
 				}
@@ -64,6 +66,7 @@ func command(c *review.Catalog) *cobra.Command {
 		}}
 	ask.Flags().BoolVar(&stats, "stats", false, "Report window and embedding counts on stderr")
 	ask.Flags().BoolVar(&exact, "exact", false, "Require a unique heading and skip semantic fallback")
+	ask.Flags().BoolVar(&keywords, "keywords", false, "Search terms without loading an embedding model")
 	index := &cobra.Command{Use: "index", Short: "Refresh a project's local embedding cache", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		return withProject(func(p *review.Project) error {
 			stats, err := p.Index(cmd.Context())
@@ -73,11 +76,26 @@ func command(c *review.Catalog) *cobra.Command {
 	recall := &cobra.Command{Use: "recall KEYS", Short: "Check reviewed facts by exact comma-separated keys", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return withProject(func(p *review.Project) error {
-				out, err := p.Recall(review.RecallInput{Keys: args[0]})
+				out, err := p.Recall(review.RecallInput{Keys: args[0], After: after})
 				return write(cmd, out, err)
 			})
 		}}
-	root.AddCommand(ask, index, recall)
+	recall.Flags().StringVar(&after, "after", "", "Continue a prefix listing from next_after")
+	route := &cobra.Command{Use: "route", Short: "Choose context for one task read from stdin", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return withProject(func(p *review.Project) error {
+				raw, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 32769))
+				if err != nil || len(raw) > 32768 {
+					return fmt.Errorf("invalid or oversized task")
+				}
+				out, err := p.Route(review.RouteInput{Task: string(raw)})
+				if err != nil {
+					return err
+				}
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(out)
+			})
+		}}
+	root.AddCommand(ask, index, recall, route)
 	var offset int
 	withNotes := func(fn func(review.Notes) error) error {
 		if vault == "" {
@@ -128,7 +146,7 @@ func command(c *review.Catalog) *cobra.Command {
 				return write(cmd, out, err)
 			})
 		}}
-	for _, sub := range []*cobra.Command{ask, index, read, server, recall} {
+	for _, sub := range []*cobra.Command{ask, index, read, server, recall, route} {
 		sub.Flags().StringVar(&profile, "profile", "", "Trusted local project JSON outside the vault")
 	}
 	for _, sub := range []*cobra.Command{find, read, server, semantic} {
