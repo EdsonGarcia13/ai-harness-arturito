@@ -112,12 +112,29 @@ type ImpactData = {
     exception?: string;
     needs_test?: boolean;
   }>;
+  neighbor_rules?: Array<{
+    service: string;
+    relation: string;
+    key: string;
+    state: string;
+    fact?: string;
+    exception?: string;
+    needs_test?: boolean;
+  }>;
+  contracts?: Array<{
+    entity: string;
+    source: string;
+    heading: string;
+    ref: string;
+    preview: string;
+  }>;
   warnings?: string[];
 };
 
 type RouteOrRecallData = {
   mode?: string;
   reason?: string;
+  topology_targets?: string[];
   facts?: Array<{
     key: string;
     state: string;
@@ -700,6 +717,37 @@ function renderImpact(d: ImpactData): void {
     );
   }
 
+  if (d.neighbor_rules?.length) {
+    sections.push(
+      `<section class="sec"><div class="sec-title">1-Hop Neighbor Rules</div><div class="rules">${d.neighbor_rules
+        .map(
+          (r) =>
+            `<div class="rule-row"><div class="rule-hdr"><strong>${esc(r.service)}</strong> ${pill(r.relation, "info")} <code>${esc(r.key)}</code> ${pill(
+              r.state,
+              stateTone(r.state)
+            )} ${r.needs_test ? pill("needs test", "warn") : ""}</div>${
+              r.fact ? `<div class="rule-fact">${esc(r.fact)}</div>` : ""
+            }${r.exception ? `<div class="muted">Exception: ${esc(r.exception)}</div>` : ""}</div>`
+        )
+        .join("")}</div></section>`
+    );
+  }
+
+  if (d.contracts?.length) {
+    sections.push(
+      `<section class="sec"><div class="sec-title">Related Vault Contracts</div><div class="rules">${d.contracts
+        .map(
+          (c) =>
+            `<div class="rule-row"><div class="rule-hdr">${pill(c.entity, "info")} <strong>${esc(c.heading)}</strong> <code>${esc(
+              c.source
+            )}</code> ${pill("ref:" + c.ref, "muted")}</div>${
+              c.preview ? `<div class="rule-fact">${esc(c.preview)}</div>` : ""
+            }</div>`
+        )
+        .join("")}</div></section>`
+    );
+  }
+
   renderShell(`Arturito · ${d.target}`, sub, badges, sections.join("") || `<div class="muted">No connections recorded.</div>`, backBtn);
   document.getElementById("btn-back")?.addEventListener("click", () => {
     if (lastDashboard) renderDashboard(lastDashboard);
@@ -709,6 +757,15 @@ function renderImpact(d: ImpactData): void {
 function renderRules(d: RouteOrRecallData): void {
   const modePill = d.mode ? pill(d.mode.toUpperCase(), d.mode === "preload" ? "ok" : d.mode === "skip" ? "muted" : "warn") : pill("RECALL", "info");
   const sub = d.reason ? `Route reason: ${d.reason}` : "SHA-256 verified project rules";
+  const targetChips = d.topology_targets?.length
+    ? `<section class="sec"><div class="sec-title">Matched Topology Targets</div><div class="chips">${d.topology_targets
+        .map((t) =>
+          canCallServer
+            ? `<button class="chip" data-impact="${esc(t)}" title="Trace blast radius">${esc(t)}</button>`
+            : pill(t, "info")
+        )
+        .join("")}</div></section>`
+    : "";
   const rows = (d.facts ?? [])
     .map(
       (f) => `
@@ -729,7 +786,27 @@ function renderRules(d: RouteOrRecallData): void {
       </div>`
     )
     .join("");
-  renderShell("Arturito · Verified Memory", sub, modePill, rows ? `<div class="rules">${rows}</div>` : `<div class="muted">No verified rules returned for this query.</div>`);
+  const body =
+    targetChips +
+    (rows ? `<div class="rules">${rows}</div>` : targetChips ? "" : `<div class="muted">No verified rules returned for this query.</div>`);
+  renderShell("Arturito · Verified Memory", sub, modePill, body);
+  if (canCallServer) {
+    root.querySelectorAll<HTMLButtonElement>("[data-impact]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const target = btn.dataset.impact;
+        if (!target) return;
+        renderLoading({ target });
+        try {
+          const res = await app.callServerTool({ name: "arturito_app_impact", arguments: { target } });
+          if (res.structuredContent) {
+            renderPayload(res.structuredContent);
+          }
+        } catch (err) {
+          renderError(String(err));
+        }
+      });
+    });
+  }
 }
 
 function renderEvidence(d: EvidenceData): void {

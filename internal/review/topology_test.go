@@ -1,6 +1,7 @@
 package review
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -124,5 +125,196 @@ func TestDistributedKafkaTopologyImpact(t *testing.T) {
 	// 4. Never silently substitute another version.
 	if _, err := p.Impact(ImpactInput{Target: "OrderPlaced.v2"}); err == nil {
 		t.Fatal("expected error for missing event version")
+	}
+}
+
+func TestGraphRulesVaultBridgeAndTopologyRouting(t *testing.T) {
+	dir := t.TempDir()
+	scope := strings.Repeat("d", 32)
+	for _, d := range []string{
+		filepath.Join(dir, "vault"),
+		filepath.Join(dir, "memory", scope, "approved"),
+		filepath.Join(dir, "repo"),
+	} {
+		if err := os.MkdirAll(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(t, filepath.Join(dir, "repo", "checkout.go"), "package checkout\n// outbox")
+	put(t, filepath.Join(dir, "repo", "checkout_test.go"), "package checkout\n// test")
+	put(t, filepath.Join(dir, "repo", "payments.go"), "package payments\n// dedup by eventId")
+	put(t, filepath.Join(dir, "repo", "payments_test.go"), "package payments\n// test")
+	put(t, filepath.Join(dir, "repo", "gateway.go"), "package gateway\n// timeout 3s")
+	put(t, filepath.Join(dir, "repo", "ledger.go"), "package ledger\n// double entry")
+	put(t, filepath.Join(dir, "repo", "ledger_test.go"), "package ledger\n// test")
+
+	put(t, filepath.Join(dir, "vault", "Contracts.md"), strings.Join([]string{
+		"# OrderPlaced.v1",
+		"Required fields: order_id, event_id, total_cents (integer).",
+		"",
+		"## orders.events.v1 — Topic Contract",
+		"Partition key MUST be order_id; retention 7d.",
+		"",
+		"## Unrelated Runbook",
+		"Nothing about orders or checkout.",
+	}, "\n"))
+
+	topJSON := `{
+  "services": {
+    "edge-gateway": {
+      "owner": "Edge",
+      "sync_calls": [
+        {"target": "checkout-api", "protocol": "http", "endpoint": "POST /v1/orders"}
+      ],
+      "rules": ["gateway.v1.timeout"]
+    },
+    "checkout-api": {
+      "owner": "Checkout",
+      "repo": "mono",
+      "migration_state": "dual_write",
+      "sync_calls": [
+        {"target": "payments-worker", "protocol": "http", "endpoint": "POST /charge", "migration_state": "migrating", "replaced_by_event": "OrderPlaced.v1"}
+      ],
+      "produces": [
+        {"topic": "orders.events.v1", "event": "OrderPlaced.v1", "partition_key": "order_id", "outbox": true}
+      ],
+      "rules": ["checkout.v1.outbox"]
+    },
+    "payments-worker": {
+      "owner": "Payments",
+      "repo": "mono",
+      "sync_calls": [
+        {"target": "ledger", "protocol": "grpc", "endpoint": "Post"}
+      ],
+      "consumes": [
+        {"topic": "orders.events.v1", "event": "OrderPlaced.v1", "idempotency_key": "event_id", "dlq": "payments.dlq"}
+      ],
+      "rules": ["payments.v1.idempotency"]
+    },
+    "ledger": {
+      "owner": "Accounting",
+      "rules": ["ledger.v1.posting"]
+    },
+    "orders": {
+      "owner": "Legacy"
+    }
+  }
+}`
+	put(t, filepath.Join(dir, "topology.json"), topJSON)
+	profilePath := filepath.Join(dir, "bridge.profile.json")
+	put(t, profilePath, `{"vault":"vault","model":"none","memory":"`+scope+`","topology":"topology.json","repos":[{"name":"mono","path":"repo"}]}`)
+
+	for _, rule := range []AddRuleInput{
+		{Key: "checkout.v1.outbox", Fact: "Publish OrderPlaced.v1 via outbox", Source: "checkout.go", Test: "checkout_test.go", Repo: "mono"},
+		{Key: "payments.v1.idempotency", Fact: "Discard duplicate events by event_id", Source: "payments.go", Test: "payments_test.go", Repo: "mono"},
+		{Key: "gateway.v1.timeout", Fact: "Edge timeout is 3s", Source: "gateway.go", Repo: "mono"},
+		{Key: "ledger.v1.posting", Fact: "Double-entry ledger invariant", Source: "ledger.go", Test: "ledger_test.go", Repo: "mono"},
+	} {
+		if _, err := AddRule(profilePath, rule); err != nil {
+			t.Fatal(rule.Key, err)
+		}
+	}
+
+	p, err := OpenProject(profilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+
+	// 1. Impact on checkout-api surfaces 1-hop neighbor rules (edge-gateway + payments-worker)
+	//    without leaking 2-hop transitive ledger rules, plus exact revision-pinned vault contract pointers.
+	imp, err := p.Impact(ImpactInput{Target: "checkout-api"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(imp.Rules) != 1 || imp.Rules[0].Key != "checkout.v1.outbox" || imp.Rules[0].State != "reviewed" {
+		t.Fatal("unexpected target rules:", imp.Rules)
+	}
+	if len(imp.NeighborRules) != 2 {
+		t.Fatalf("expected 2 1-hop neighbor rules (gateway + payments, NOT 2-hop ledger), got %+v", imp.NeighborRules)
+	}
+	neighborByKey := map[string]NeighborRuleRef{}
+	for _, nr := range imp.NeighborRules {
+		neighborByKey[nr.Key] = nr
+	}
+	if nr, ok := neighborByKey["payments.v1.idempotency"]; !ok || nr.State != "reviewed" || nr.Service != "payments-worker" || !strings.Contains(nr.Relation, "event_consumer") {
+		t.Fatalf("unexpected payments neighbor rule: %+v", nr)
+	}
+	if nr, ok := neighborByKey["gateway.v1.timeout"]; !ok || nr.State != "observed" || !nr.NeedsTest || nr.Service != "edge-gateway" {
+		t.Fatalf("unexpected gateway neighbor rule: %+v", nr)
+	}
+	if _, leaked := neighborByKey["ledger.v1.posting"]; leaked {
+		t.Fatal("2-hop ledger rule must not leak into 1-hop neighbor_rules")
+	}
+	if !strings.Contains(strings.Join(imp.Warnings, " | "), "1-hop neighbor") {
+		t.Fatalf("expected 1-hop neighbor observed warning, got: %v", imp.Warnings)
+	}
+
+	// Vault contract pointers match OrderPlaced.v1 and orders.events.v1 (not Unrelated Runbook),
+	// and each Ref opens directly with Read() without running ask_project.
+	if len(imp.Contracts) != 2 {
+		t.Fatalf("expected 2 vault contract pointers, got %+v", imp.Contracts)
+	}
+	if imp.Contracts[0].Heading != "OrderPlaced.v1" {
+		t.Fatalf("expected exact heading match first, got %+v", imp.Contracts)
+	}
+	sec, err := p.Read(SectionInput{Ref: imp.Contracts[0].Ref})
+	if err != nil || !strings.Contains(sec.Text, "total_cents") {
+		t.Fatalf("expected direct Read() via ContractPointer.Ref, got %+v, err=%v", sec, err)
+	}
+
+	// 2. Topology-aware routing: hyphenated service names, events, topics, and compact preservation.
+	rt, err := p.Route(RouteInput{Task: "Refactor checkout-api"})
+	if err != nil || rt.Mode != "preload" || len(rt.Facts) != 1 || rt.Facts[0].Key != "checkout.v1.outbox" {
+		t.Fatalf("expected topology-linked preload for checkout-api, got %+v err=%v", rt, err)
+	}
+	if len(rt.TopologyTargets) != 1 || rt.TopologyTargets[0] != "checkout-api" {
+		t.Fatalf("expected topology_targets=[checkout-api], got %+v", rt.TopologyTargets)
+	}
+	compactJSON, err := json.Marshal(rt.Compact())
+	if err != nil || !strings.Contains(string(compactJSON), `"topology_targets":["checkout-api"]`) {
+		t.Fatalf("expected Compact() to preserve topology_targets, got %s err=%v", string(compactJSON), err)
+	}
+
+	// Question about a project topology entity ("¿Qué es checkout-api?") must NOT be skipped as general_question.
+	qSvc, err := p.Route(RouteInput{Task: "¿Qué es checkout-api?"})
+	if err != nil || qSvc.Mode != "preload" || len(qSvc.TopologyTargets) != 1 {
+		t.Fatalf("expected project topology entity question not to skip, got %+v err=%v", qSvc, err)
+	}
+
+	// Event mention preloads both producer & consumer linked rules.
+	evRoute, err := p.Route(RouteInput{Task: "Update OrderPlaced.v1 payload"})
+	if err != nil || evRoute.Mode != "preload" || len(evRoute.Facts) != 2 || len(evRoute.TopologyTargets) != 1 || evRoute.TopologyTargets[0] != "OrderPlaced.v1" {
+		t.Fatalf("expected event topology routing to preload checkout+payments rules, got %+v err=%v", evRoute, err)
+	}
+
+	// 3. Adversarial boundary & invariant checks.
+	if ed, err := p.Route(RouteInput{Task: "Fix typo in checkout-api"}); err != nil || ed.Mode != "skip" || ed.Reason != "editorial" {
+		t.Fatalf("pure editorial task must still skip, got %+v err=%v", ed, err)
+	}
+	if gen, err := p.Route(RouteInput{Task: "¿Qué es Kafka?"}); err != nil || gen.Mode != "skip" || gen.Reason != "general_question" {
+		t.Fatalf("generic CS question must still skip, got %+v err=%v", gen, err)
+	}
+	if sub, err := p.Route(RouteInput{Task: "Handle reorders cleanly"}); err != nil || len(sub.TopologyTargets) != 0 {
+		t.Fatalf("substring 'reorders' must not false-match service 'orders', got %+v err=%v", sub, err)
+	}
+	if sent, err := p.Route(RouteInput{Task: "Update orders."}); err != nil || len(sent.TopologyTargets) != 1 || sent.TopologyTargets[0] != "orders" {
+		t.Fatalf("sentence-final 'orders.' should match service 'orders', got %+v err=%v", sent, err)
+	}
+
+	// 4. Stale 1-hop neighbor rule must surface stale state & warning in Impact().
+	put(t, filepath.Join(dir, "repo", "payments.go"), "package payments\n// modified without refresh")
+	staleImp, err := p.Impact(ImpactInput{Target: "checkout-api"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundStale := false
+	for _, nr := range staleImp.NeighborRules {
+		if nr.Key == "payments.v1.idempotency" && nr.State == "stale" {
+			foundStale = true
+		}
+	}
+	if !foundStale || !strings.Contains(strings.Join(staleImp.Warnings, " | "), "payments.v1.idempotency") {
+		t.Fatalf("expected stale 1-hop neighbor rule & warning, got rules=%+v warnings=%v", staleImp.NeighborRules, staleImp.Warnings)
 	}
 }

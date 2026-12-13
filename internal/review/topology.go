@@ -119,6 +119,34 @@ type RuleRef struct {
 	NeedsTest bool   `json:"needs_test,omitempty"`
 }
 
+// NeighborRuleRef surfaces a verified rule owned by a 1-hop affected neighbor
+// in topology.json without requiring an extra recall call.
+type NeighborRuleRef struct {
+	Service   string `json:"service"`
+	Relation  string `json:"relation"`
+	Key       string `json:"key"`
+	State     string `json:"state"`
+	Fact      string `json:"fact,omitempty"`
+	Exception string `json:"exception,omitempty"`
+	NeedsTest bool   `json:"needs_test,omitempty"`
+}
+
+// ContractPointer points to a matching vault section by revision-pinned ref
+// so the caller can open the exact contract via read_section without dumping
+// full Markdown notes into trace_impact.
+type ContractPointer struct {
+	Entity  string `json:"entity"`
+	Source  string `json:"source"`
+	Heading string `json:"heading"`
+	Ref     string `json:"ref"`
+	Preview string `json:"preview"`
+}
+
+const (
+	maxNeighborRules    = 8
+	maxContractPointers = 6
+)
+
 type ImpactResult struct {
 	Kind              string             `json:"kind"`
 	Target            string             `json:"target"`
@@ -135,6 +163,8 @@ type ImpactResult struct {
 	Consumers         []EventConsumerRef `json:"consumers,omitempty"`
 	ReplacedSyncCalls []CallerRef        `json:"replaced_sync_calls,omitempty"`
 	Rules             []RuleRef          `json:"rules,omitempty"`
+	NeighborRules     []NeighborRuleRef  `json:"neighbor_rules,omitempty"`
+	Contracts         []ContractPointer  `json:"contracts,omitempty"`
 	Warnings          []string           `json:"warnings,omitempty"`
 }
 
@@ -367,6 +397,8 @@ func (p *Project) serviceImpact(top Topology, name string, spec ServiceSpec) Imp
 		out.Consumes = append(out.Consumes, ci)
 	}
 	out.Rules, out.Warnings = p.resolveLinkedRules(spec.Rules, out.Warnings)
+	out.NeighborRules, out.Warnings = p.resolveNeighborRules(top, name, spec, out, out.Warnings)
+	out.Contracts, out.Warnings = p.findVaultContracts(serviceContractEntities(name, spec), out.Warnings)
 	return out
 }
 
@@ -470,6 +502,7 @@ func (p *Project) eventOrTopicImpact(top Topology, target string) (ImpactResult,
 	}
 	sort.Strings(ruleKeys)
 	rules, warnings := p.resolveLinkedRules(ruleKeys, warnings)
+	contracts, warnings := p.findVaultContracts(eventContractEntities(canonicalTarget, producers, consumers), warnings)
 	return ImpactResult{
 		Kind:              kind,
 		Target:            canonicalTarget,
@@ -477,6 +510,7 @@ func (p *Project) eventOrTopicImpact(top Topology, target string) (ImpactResult,
 		Consumers:         consumers,
 		ReplacedSyncCalls: replaced,
 		Rules:             rules,
+		Contracts:         contracts,
 		Warnings:          warnings,
 	}, true
 }
@@ -530,6 +564,428 @@ func sortedServiceNames(services map[string]ServiceSpec) []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// resolveNeighborRules gathers verified rules from direct 1-hop neighbors
+// (direct sync downstream/upstream, Kafka consumers of produced events, and
+// Kafka producers of consumed events), skipping keys already present on the
+// target service. Non-reviewed warnings are never suppressed even when capped.
+func (p *Project) resolveNeighborRules(top Topology, target string, spec ServiceSpec, out ImpactResult, warnings []string) ([]NeighborRuleRef, []string) {
+	own := make(map[string]bool, len(spec.Rules))
+	for _, k := range spec.Rules {
+		own[strings.TrimSpace(k)] = true
+	}
+	relByService := map[string][]string{}
+	addNeighbor := func(svc, rel string) {
+		if svc == "" || svc == target {
+			return
+		}
+		if _, ok := top.Services[svc]; !ok {
+			return
+		}
+		for _, existing := range relByService[svc] {
+			if existing == rel {
+				return
+			}
+		}
+		relByService[svc] = append(relByService[svc], rel)
+	}
+	for _, e := range spec.SyncCalls {
+		addNeighbor(e.Target, "sync_downstream")
+	}
+	for _, u := range out.SyncUpstream {
+		addNeighbor(u.Service, "sync_upstream")
+	}
+	for _, prod := range out.Produces {
+		for _, c := range prod.Consumers {
+			addNeighbor(c.Service, "event_consumer")
+		}
+	}
+	for _, cons := range out.Consumes {
+		for _, pr := range cons.Producers {
+			addNeighbor(pr.Service, "event_producer")
+		}
+	}
+	if len(relByService) == 0 {
+		return nil, warnings
+	}
+	neighborNames := make([]string, 0, len(relByService))
+	for svc := range relByService {
+		neighborNames = append(neighborNames, svc)
+	}
+	sort.Strings(neighborNames)
+
+	type ruleOwner struct {
+		services  []string
+		relations []string
+	}
+	byKey := map[string]*ruleOwner{}
+	var orderedKeys []string
+	for _, svc := range neighborNames {
+		rels := relByService[svc]
+		sort.Strings(rels)
+		relTag := strings.Join(rels, ",")
+		for _, rawKey := range top.Services[svc].Rules {
+			k := strings.TrimSpace(rawKey)
+			if k == "" || own[k] {
+				continue
+			}
+			entry, exists := byKey[k]
+			if !exists {
+				entry = &ruleOwner{}
+				byKey[k] = entry
+				orderedKeys = append(orderedKeys, k)
+			}
+			entry.services = append(entry.services, svc)
+			entry.relations = append(entry.relations, relTag)
+		}
+	}
+	if len(orderedKeys) == 0 {
+		return nil, warnings
+	}
+	sort.Strings(orderedKeys)
+
+	var resolved []RuleRef
+	if !p.MemoryEnabled() {
+		resolved = make([]RuleRef, 0, len(orderedKeys))
+		for _, k := range orderedKeys {
+			resolved = append(resolved, RuleRef{Key: k, State: "memory_disabled"})
+		}
+	} else {
+		root, err := p.openMemory()
+		if err != nil {
+			return nil, append(warnings, "approved memory unavailable while resolving 1-hop neighbor rules")
+		}
+		defer root.Close()
+		resolved = make([]RuleRef, 0, len(orderedKeys))
+		for _, k := range orderedKeys {
+			if !validKey(k) {
+				resolved = append(resolved, RuleRef{Key: k, State: "invalid_key"})
+				warnings = append(warnings, fmt.Sprintf("neighbor %q references invalid rule key %q", strings.Join(byKey[k].services, ","), k))
+				continue
+			}
+			fact := p.checkedFact(root, k, false)
+			resolved = append(resolved, RuleRef{
+				Key:       fact.Key,
+				State:     fact.State,
+				Fact:      fact.Fact,
+				Exception: fact.Exception,
+				NeedsTest: fact.NeedsTest,
+			})
+			svcLabel := strings.Join(byKey[k].services, ",")
+			switch fact.State {
+			case "stale", "missing", "unverified":
+				warnings = append(warnings, fmt.Sprintf("1-hop neighbor %q rule %q is %s", svcLabel, k, fact.State))
+			case "observed":
+				warnings = append(warnings, fmt.Sprintf("1-hop neighbor %q rule %q is observed without regression test", svcLabel, k))
+			}
+		}
+	}
+
+	// Keep output compact: prioritize non-reviewed rules if capping, preserving deterministic order.
+	refs := make([]NeighborRuleRef, 0, len(resolved))
+	for _, r := range resolved {
+		owner := byKey[r.Key]
+		refs = append(refs, NeighborRuleRef{
+			Service:   strings.Join(owner.services, ", "),
+			Relation:  uniqueJoin(owner.relations, ", "),
+			Key:       r.Key,
+			State:     r.State,
+			Fact:      r.Fact,
+			Exception: r.Exception,
+			NeedsTest: r.NeedsTest,
+		})
+	}
+	if len(refs) > maxNeighborRules {
+		sort.SliceStable(refs, func(i, j int) bool {
+			iWarn := refs[i].State != "reviewed"
+			jWarn := refs[j].State != "reviewed"
+			if iWarn != jWarn {
+				return iWarn
+			}
+			return refs[i].Key < refs[j].Key
+		})
+		warnings = append(warnings, fmt.Sprintf("showing %d of %d 1-hop neighbor rules (inspect individual neighbors for the rest)", maxNeighborRules, len(refs)))
+		refs = refs[:maxNeighborRules]
+	}
+	return refs, warnings
+}
+
+func uniqueJoin(items []string, sep string) string {
+	seen := make(map[string]bool, len(items))
+	var out []string
+	for _, item := range items {
+		for _, part := range strings.Split(item, ",") {
+			part = strings.TrimSpace(part)
+			if part != "" && !seen[part] {
+				seen[part] = true
+				out = append(out, part)
+			}
+		}
+	}
+	sort.Strings(out)
+	return strings.Join(out, sep)
+}
+
+func serviceContractEntities(name string, spec ServiceSpec) []string {
+	var raw []string
+	raw = append(raw, name)
+	for _, prod := range spec.Produces {
+		raw = append(raw, prod.Event, prod.Topic)
+	}
+	for _, cons := range spec.Consumes {
+		raw = append(raw, cons.Event, cons.Topic)
+	}
+	for _, e := range spec.SyncCalls {
+		raw = append(raw, e.ReplacedByEvent)
+	}
+	return dedupEntities(raw)
+}
+
+func eventContractEntities(canonicalTarget string, producers []EventProducerRef, consumers []EventConsumerRef) []string {
+	var raw []string
+	raw = append(raw, canonicalTarget)
+	for _, pr := range producers {
+		raw = append(raw, pr.Event, pr.Topic, pr.Service)
+	}
+	for _, c := range consumers {
+		raw = append(raw, c.Event, c.Topic, c.Service)
+	}
+	return dedupEntities(raw)
+}
+
+func dedupEntities(raw []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, item := range raw {
+		v := strings.TrimSpace(item)
+		if v == "" {
+			continue
+		}
+		k := strings.ToLower(v)
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func headingMatchesEntity(heading, entity string) (exact bool, ok bool) {
+	h := strings.TrimSpace(heading)
+	e := strings.TrimSpace(entity)
+	if h == "" || e == "" {
+		return false, false
+	}
+	if strings.EqualFold(h, e) {
+		return true, true
+	}
+	if len(e) < 3 || len(h) <= len(e) {
+		return false, false
+	}
+	if !strings.EqualFold(h[:len(e)], e) {
+		return false, false
+	}
+	next := h[len(e)]
+	switch next {
+	case ' ', ':', '-', '/', '(', '[', '\t':
+		return false, true
+	}
+	// Handle em-dash / en-dash UTF-8 prefixes (e.g. "OrderPlaced.v1 — Contract").
+	rest := h[len(e):]
+	if strings.HasPrefix(rest, "—") || strings.HasPrefix(rest, "–") {
+		return false, true
+	}
+	return false, false
+}
+
+// findVaultContracts scans vault headings in pure Go (no embeddings) and returns
+// compact revision-pinned pointers to sections matching impacted entities.
+func (p *Project) findVaultContracts(entities []string, warnings []string) ([]ContractPointer, []string) {
+	if p.notes.Files == nil || len(entities) == 0 {
+		return nil, warnings
+	}
+	type scored struct {
+		ptr   ContractPointer
+		exact bool
+	}
+	seenRef := map[string]bool{}
+	var matches []scored
+	err := p.notes.walk(func(s part) {
+		if strings.TrimSpace(s.heading) == "" || seenRef[s.ref] {
+			return
+		}
+		for _, entity := range entities {
+			exact, ok := headingMatchesEntity(s.heading, entity)
+			if ok {
+				seenRef[s.ref] = true
+				matches = append(matches, scored{
+					ptr: ContractPointer{
+						Entity:  entity,
+						Source:  s.source,
+						Heading: clip(s.heading, 100),
+						Ref:     s.ref,
+						Preview: clip(s.body, previewSize),
+					},
+					exact: exact,
+				})
+				return
+			}
+		}
+	})
+	if err != nil {
+		return nil, append(warnings, "vault contract lookup skipped: "+err.Error())
+	}
+	if len(matches) == 0 {
+		return nil, warnings
+	}
+	sort.SliceStable(matches, func(i, j int) bool {
+		if matches[i].exact != matches[j].exact {
+			return matches[i].exact
+		}
+		if matches[i].ptr.Entity != matches[j].ptr.Entity {
+			return matches[i].ptr.Entity < matches[j].ptr.Entity
+		}
+		if matches[i].ptr.Source != matches[j].ptr.Source {
+			return matches[i].ptr.Source < matches[j].ptr.Source
+		}
+		return matches[i].ptr.Heading < matches[j].ptr.Heading
+	})
+	if len(matches) > maxContractPointers {
+		matches = matches[:maxContractPointers]
+	}
+	out := make([]ContractPointer, 0, len(matches))
+	for _, m := range matches {
+		out = append(out, m.ptr)
+	}
+	return out, warnings
+}
+
+// matchTopologyTargets finds topology services, topics, or events explicitly
+// mentioned in a task prompt (including hyphenated/dotted names) and returns
+// both the canonical target names and any directly linked rule keys.
+func (p *Project) matchTopologyTargets(text string) ([]string, []string) {
+	if !p.TopologyEnabled() {
+		return nil, nil
+	}
+	top, err := p.loadTopology()
+	if err != nil {
+		return nil, nil
+	}
+	lower := foldSpanish(text)
+	targetSet := map[string]string{}
+	ruleSet := map[string]bool{}
+	svcNames := sortedServiceNames(top.Services)
+	for _, name := range svcNames {
+		spec := top.Services[name]
+		matchedSvc := containsEntityToken(lower, foldSpanish(name))
+		if matchedSvc {
+			targetSet[strings.ToLower(name)] = name
+			for _, rk := range spec.Rules {
+				if k := strings.TrimSpace(rk); k != "" {
+					ruleSet[k] = true
+				}
+			}
+		}
+		for _, prod := range spec.Produces {
+			hitTopic := containsEntityToken(lower, foldSpanish(prod.Topic))
+			hitEvent := containsEntityToken(lower, foldSpanish(prod.Event))
+			if hitTopic {
+				targetSet[strings.ToLower(prod.Topic)] = prod.Topic
+			}
+			if hitEvent {
+				targetSet[strings.ToLower(prod.Event)] = prod.Event
+			}
+			if hitTopic || hitEvent {
+				for _, rk := range spec.Rules {
+					if k := strings.TrimSpace(rk); k != "" {
+						ruleSet[k] = true
+					}
+				}
+			}
+		}
+		for _, cons := range spec.Consumes {
+			hitTopic := containsEntityToken(lower, foldSpanish(cons.Topic))
+			hitEvent := containsEntityToken(lower, foldSpanish(cons.Event))
+			if hitTopic {
+				targetSet[strings.ToLower(cons.Topic)] = cons.Topic
+			}
+			if hitEvent {
+				targetSet[strings.ToLower(cons.Event)] = cons.Event
+			}
+			if hitTopic || hitEvent {
+				for _, rk := range spec.Rules {
+					if k := strings.TrimSpace(rk); k != "" {
+						ruleSet[k] = true
+					}
+				}
+			}
+		}
+		for _, e := range spec.SyncCalls {
+			if e.ReplacedByEvent != "" && containsEntityToken(lower, foldSpanish(e.ReplacedByEvent)) {
+				targetSet[strings.ToLower(e.ReplacedByEvent)] = e.ReplacedByEvent
+				for _, rk := range spec.Rules {
+					if k := strings.TrimSpace(rk); k != "" {
+						ruleSet[k] = true
+					}
+				}
+			}
+		}
+	}
+	if len(targetSet) == 0 {
+		return nil, nil
+	}
+	targets := make([]string, 0, len(targetSet))
+	for _, v := range targetSet {
+		targets = append(targets, v)
+	}
+	sort.Strings(targets)
+	rules := make([]string, 0, len(ruleSet))
+	for k := range ruleSet {
+		rules = append(rules, k)
+	}
+	sort.Strings(rules)
+	return targets, rules
+}
+
+func isIdentByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+}
+
+// containsEntityToken matches needle inside haystack only at identifier
+// boundaries so dotted rule keys (orders.v1.retry) or substrings (reorders)
+// do not false-match service names (orders), while sentence-final punctuation
+// ("Update orders.") still matches.
+func containsEntityToken(haystack, needle string) bool {
+	if needle == "" || len(needle) > len(haystack) {
+		return false
+	}
+	offset := 0
+	for {
+		idx := strings.Index(haystack[offset:], needle)
+		if idx < 0 {
+			return false
+		}
+		start := offset + idx
+		end := start + len(needle)
+		leftOK := start == 0 || (!isIdentByte(haystack[start-1]) && haystack[start-1] != '.')
+		rightOK := end == len(haystack)
+		if !rightOK {
+			next := haystack[end]
+			if !isIdentByte(next) {
+				if next != '.' {
+					rightOK = true
+				} else {
+					// A trailing period followed by whitespace/EOF is punctuation, not a dotted key.
+					rightOK = end+1 == len(haystack) || !isIdentByte(haystack[end+1])
+				}
+			}
+		}
+		if leftOK && rightOK {
+			return true
+		}
+		offset = start + 1
+	}
 }
 
 func (p *Project) auditTopology() []string {

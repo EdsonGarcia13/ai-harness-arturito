@@ -14,10 +14,11 @@ type RouteInput struct {
 }
 
 type RouteResult struct {
-	Mode   string         `json:"mode"`
-	Reason string         `json:"reason"`
-	Facts  []ReviewedFact `json:"facts,omitempty"`
-	More   bool           `json:"more,omitempty"`
+	Mode            string         `json:"mode"`
+	Reason          string         `json:"reason"`
+	Facts           []ReviewedFact `json:"facts,omitempty"`
+	TopologyTargets []string       `json:"topology_targets,omitempty"`
+	More            bool           `json:"more,omitempty"`
 }
 
 var versionTerm = regexp.MustCompile("^v[0-9]+$")
@@ -160,7 +161,9 @@ func (p *Project) Route(in RouteInput) (RouteResult, error) {
 	) {
 		return RouteResult{Mode: "skip", Reason: "editorial"}, nil
 	}
+	topTargets, topRuleKeys := p.matchTopologyTargets(text)
 	isGeneric := genericTask.MatchString(strings.TrimLeft(lower, "¿ ")) &&
+		len(topTargets) == 0 &&
 		!hasWord(ws, "our", "this", "here", "current", "project", "nuestro", "nuestra", "aqui", "este", "esta", "actual", "arturito", "rule", "repository") &&
 		!dottedKey.MatchString(lower) &&
 		versionOf(ws) == ""
@@ -171,31 +174,25 @@ func (p *Project) Route(in RouteInput) (RouteResult, error) {
 		if err := p.CheckSources(); err != nil {
 			return RouteResult{}, err
 		}
-		return RouteResult{Mode: "mcp", Reason: "check_exact_version"}, nil
+		return RouteResult{Mode: "mcp", Reason: "check_exact_version", TopologyTargets: topTargets}, nil
 	}
 	ver := versionOf(ws)
 	if ver == "multiple" {
 		if err := p.CheckSources(); err != nil {
 			return RouteResult{}, err
 		}
-		return RouteResult{Mode: "mcp", Reason: "multiple_versions"}, nil
+		return RouteResult{Mode: "mcp", Reason: "multiple_versions", TopologyTargets: topTargets}, nil
 	}
 	explicit := map[string]bool{}
 	for _, k := range dottedKey.FindAllString(lower, -1) {
 		explicit[k] = true
 	}
-	project := !isGeneric && (ver != "" || hasWord(ws, "rule", "contract", "schema", "outbox", "kafka", "topic", "producer", "consumer", "partition", "ordering", "business", "legacy", "migration", "dependency", "impact", "repository", "event", "message", "queue", "rfc", "service", "adr", "policy", "arturito", "architecture", "project", "payments", "orders", "refund", "stock", "retry", "replay", "duplicate", "idempotency", "routing", "dlq", "sync", "async", "transaction", "regression", "billing", "rounding"))
-	if !project && !isGeneric && p.TopologyEnabled() {
-		for _, svc := range p.topologyServiceNames() {
-			if ws[svc] {
-				project = true
-				break
-			}
-		}
-	}
+	project := !isGeneric && (len(topTargets) > 0 || ver != "" || hasWord(ws, "rule", "contract", "schema", "outbox", "kafka", "topic", "producer", "consumer", "partition", "ordering", "business", "legacy", "migration", "dependency", "impact", "repository", "event", "message", "queue", "rfc", "service", "adr", "policy", "arturito", "architecture", "project", "payments", "orders", "refund", "stock", "retry", "replay", "duplicate", "idempotency", "routing", "dlq", "sync", "async", "transaction", "regression", "billing", "rounding"))
 	fallback := RouteResult{Mode: "skip", Reason: "self_contained"}
 	if isGeneric {
 		fallback = RouteResult{Mode: "skip", Reason: "general_question"}
+	} else if len(topTargets) > 0 {
+		fallback = RouteResult{Mode: "mcp", Reason: "topology_match", TopologyTargets: topTargets}
 	} else if project {
 		fallback = RouteResult{Mode: "mcp", Reason: "discovery"}
 	}
@@ -258,6 +255,27 @@ func (p *Project) Route(in RouteInput) (RouteResult, error) {
 		}
 		keys = append(keys, key)
 	}
+	seenKey := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		seenKey[k] = true
+	}
+	for _, tk := range topRuleKeys {
+		if seenKey[tk] || !validKey(tk) {
+			continue
+		}
+		keyVer := versionOf(terms(tk))
+		if ver != "" && keyVer != "" && ver != keyVer {
+			continue
+		}
+		if keyVer == "multiple" {
+			continue
+		}
+		if keyVer != "" {
+			versions[keyVer] = true
+		}
+		seenKey[tk] = true
+		keys = append(keys, tk)
+	}
 	if len(keys) == 0 {
 		if fallback.Mode == "mcp" {
 			if err := p.CheckSources(); err != nil {
@@ -270,14 +288,14 @@ func (p *Project) Route(in RouteInput) (RouteResult, error) {
 		if err := p.CheckSources(); err != nil {
 			return RouteResult{}, err
 		}
-		return RouteResult{Mode: "mcp", Reason: "ambiguous_scope"}, nil
+		return RouteResult{Mode: "mcp", Reason: "ambiguous_scope", TopologyTargets: topTargets}, nil
 	}
 	sort.Strings(keys)
 	page, err := p.Recall(RecallInput{Keys: strings.Join(keys, ",")})
 	if err != nil {
 		return RouteResult{}, err
 	}
-	result := RouteResult{Mode: "preload", Reason: "reviewed_keys", Facts: page.Facts}
+	result := RouteResult{Mode: "preload", Reason: "reviewed_keys", Facts: page.Facts, TopologyTargets: topTargets}
 	hasIncomplete := false
 	hasObserved := false
 	for _, row := range page.Facts {
@@ -299,7 +317,7 @@ func (p *Project) Route(in RouteInput) (RouteResult, error) {
 	if raw, err := json.Marshal(result); err != nil || len(raw) > 3200 {
 		// A budget limit may defer evidence retrieval, never the warning.
 		if result.Mode == "verify" {
-			alert := RouteResult{Mode: "verify", Reason: result.Reason, More: true}
+			alert := RouteResult{Mode: "verify", Reason: result.Reason, TopologyTargets: topTargets, More: true}
 			for _, f := range result.Facts {
 				if f.State != "reviewed" {
 					alert.Facts = append(alert.Facts, ReviewedFact{Key: f.Key, State: f.State, NeedsTest: f.NeedsTest})
@@ -307,7 +325,7 @@ func (p *Project) Route(in RouteInput) (RouteResult, error) {
 			}
 			return alert, nil
 		}
-		return RouteResult{Mode: "mcp", Reason: "context_budget", More: true}, nil
+		return RouteResult{Mode: "mcp", Reason: "context_budget", TopologyTargets: topTargets, More: true}, nil
 	}
 	return result, nil
 }
@@ -348,9 +366,10 @@ func (r RouteResult) Compact() any {
 		rows = append(rows, row)
 	}
 	return struct {
-		Mode   string     `json:"mode"`
-		At     string     `json:"reviewed_at,omitempty"`
-		Fields []string   `json:"fields"`
-		Rows   [][]string `json:"reviewed"`
-	}{r.Mode, at, fields, rows}
+		Mode            string     `json:"mode"`
+		At              string     `json:"reviewed_at,omitempty"`
+		TopologyTargets []string   `json:"topology_targets,omitempty"`
+		Fields          []string   `json:"fields"`
+		Rows            [][]string `json:"reviewed"`
+	}{r.Mode, at, r.TopologyTargets, fields, rows}
 }
