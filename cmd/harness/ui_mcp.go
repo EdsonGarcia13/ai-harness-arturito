@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/EdsonGarcia13/ai-harness-arturito/internal/fileutil"
 	"github.com/EdsonGarcia13/ai-harness-arturito/internal/review"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -229,15 +230,25 @@ func resolvePluginProfile(pluginData, activePtr string) (string, error) {
 		return "", err
 	}
 
-	if raw, err := os.ReadFile(activePtr); err == nil {
-		if target := strings.TrimSpace(string(raw)); target != "" {
-			if _, err := os.Stat(target); err == nil {
-				return target, nil
+	candidates := []string{activePtr}
+	legacyPtr := filepath.Join(absDir, "active-profile.txt")
+	if !strings.EqualFold(filepath.Clean(activePtr), filepath.Clean(legacyPtr)) {
+		candidates = append(candidates, legacyPtr)
+	}
+	for _, ptr := range candidates {
+		raw, err := fileutil.Read(ptr)
+		if err == nil {
+			if target := strings.TrimSpace(string(raw)); target != "" {
+				if _, err := os.Stat(target); err == nil {
+					return target, nil
+				}
+				return "", fmt.Errorf("selected project unavailable: review %s", ptr)
 			}
-			return "", fmt.Errorf("selected project unavailable: review %s", activePtr)
+			continue
 		}
-	} else if !os.IsNotExist(err) {
-		return "", err
+		if !os.IsNotExist(err) {
+			return "", err
+		}
 	}
 	defaultProfile := filepath.Join(absDir, "default.profile.json")
 	if _, err := os.Stat(defaultProfile); os.IsNotExist(err) {

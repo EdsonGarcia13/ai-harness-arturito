@@ -19,6 +19,9 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+if ($Profile -and $SharedLibrary) {
+    throw "Cannot combine -Profile and -SharedLibrary: omit -Profile to use the shared project switcher, or use Link Profile in the dashboard."
+}
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $binDir = Join-Path $PluginRoot "bin"
 $assetsDir = Join-Path $PluginRoot "assets"
@@ -113,8 +116,9 @@ $serverEntry = [ordered]@{
     args    = @('mcp', '--plugin-data', $pluginDataArg)
 }
 
-$envMap = [ordered]@{
-    ARTURITO_HOST = "antigravity"
+$envMap = [ordered]@{}
+if ($SharedLibrary) {
+    $envMap["ARTURITO_HOST"] = "antigravity"
 }
 if ($Profile) {
     $envMap["ARTURITO_PROFILE"] = (Resolve-Path $Profile).Path
@@ -123,7 +127,9 @@ if ($env:ARTURITO_PYTHON -and $env:ARTURITO_MODEL_DIR) {
     $envMap["ARTURITO_PYTHON"] = $env:ARTURITO_PYTHON
     $envMap["ARTURITO_MODEL_DIR"] = $env:ARTURITO_MODEL_DIR
 }
-$serverEntry["env"] = $envMap
+if ($envMap.Count -gt 0) {
+    $serverEntry["env"] = $envMap
+}
 
 $mcpConfig = [ordered]@{
     mcpServers = [ordered]@{

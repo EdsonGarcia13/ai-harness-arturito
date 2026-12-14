@@ -17,6 +17,9 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+if ($Profile -and $SharedLibrary) {
+    throw "Cannot combine -Profile and -SharedLibrary: omit -Profile to use the shared project switcher, or use Link Profile in the dashboard."
+}
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $binPath = Join-Path $InstallRoot "bin\harness.exe"
 $codexSkills = Join-Path $env:USERPROFILE ".codex\skills"

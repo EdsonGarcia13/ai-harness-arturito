@@ -22,6 +22,11 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ -n "$PROFILE_PATH" && -n "$SHARED_LIBRARY" ]]; then
+  echo "Error: cannot combine --profile and --shared-library; omit --profile to use the shared project switcher." >&2
+  exit 1
+fi
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PLUGIN_ROOT="${PLUGIN_ROOT:-$HOME/.gemini/config/plugins/arturito}"
 
@@ -55,7 +60,10 @@ if [[ -n "$SHARED_LIBRARY" ]]; then
   mkdir -p "$SHARED_LIBRARY"
   PLUGIN_DATA_ARG="$(cd "$SHARED_LIBRARY" && pwd)"
 fi
-ENV_ENTRIES=("\"ARTURITO_HOST\": \"antigravity\"")
+ENV_ENTRIES=()
+if [[ -n "$SHARED_LIBRARY" ]]; then
+  ENV_ENTRIES+=("\"ARTURITO_HOST\": \"antigravity\"")
+fi
 if [[ -n "$PROFILE_PATH" ]]; then
   ENV_ENTRIES+=("\"ARTURITO_PROFILE\": \"$PROFILE_PATH\"")
 fi
@@ -64,8 +72,9 @@ if [[ -n "${ARTURITO_PYTHON:-}" && -n "${ARTURITO_MODEL_DIR:-}" ]]; then
   ENV_ENTRIES+=("\"ARTURITO_MODEL_DIR\": \"$ARTURITO_MODEL_DIR\"")
 fi
 
-ENV_JSON="$(IFS=', '; echo "${ENV_ENTRIES[*]}")"
-cat > "$MCP_TMP" <<EOF
+if [[ "${#ENV_ENTRIES[@]}" -gt 0 ]]; then
+  ENV_JSON="$(IFS=','; echo "${ENV_ENTRIES[*]}")"
+  cat > "$MCP_TMP" <<EOF
 {
   "mcpServers": {
     "arturito": {
@@ -76,6 +85,18 @@ cat > "$MCP_TMP" <<EOF
   }
 }
 EOF
+else
+  cat > "$MCP_TMP" <<EOF
+{
+  "mcpServers": {
+    "arturito": {
+      "command": "$ABS_PLUGIN_ROOT/bin/harness",
+      "args": ["mcp", "--plugin-data", "$PLUGIN_DATA_ARG"]
+    }
+  }
+}
+EOF
+fi
 mv -f "$MCP_TMP" "$PLUGIN_ROOT/mcp_config.json"
 
 echo ""

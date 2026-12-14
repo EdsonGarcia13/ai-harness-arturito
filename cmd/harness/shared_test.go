@@ -66,3 +66,33 @@ func TestSharedLibrary(t *testing.T) {
 		t.Fatal("corrupt registry silently overwritten")
 	}
 }
+
+func TestHostFallbackPreservesLegacyActiveProfile(t *testing.T) {
+	ctx := t.Context()
+	t.Setenv("ARTURITO_PROFILE", "")
+	t.Setenv("ARTURITO_MODEL_DIR", "")
+	library := t.TempDir()
+
+	// Standalone host (no ARTURITO_HOST) creates and selects "orders" in active-profile.txt.
+	t.Setenv("ARTURITO_HOST", "")
+	h1, err := openPluginHost(library)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orders, err := h1.CreateProject(ctx, createProjectInput{Name: "orders"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h1.Close()
+
+	// Enabling ARTURITO_HOST=antigravity must preserve "orders" instead of reverting to "default".
+	t.Setenv("ARTURITO_HOST", "antigravity")
+	h2, err := openPluginHost(library)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h2.Close()
+	if h2.Current().ProfilePath() != orders.Profile {
+		t.Fatalf("expected legacy active-profile.txt to preserve orders (%s), got %s", orders.Profile, h2.Current().ProfilePath())
+	}
+}

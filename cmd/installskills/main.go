@@ -96,10 +96,11 @@ func install(src, dst string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	next, old := filepath.Join(stage, "next"), filepath.Join(stage, "old")
+	next, old, backup := filepath.Join(stage, "next"), filepath.Join(stage, "old"), filepath.Join(stage, "backup")
 	defer func() {
 		// If rollback failed, leave the previous copy intact for recovery.
 		_ = os.RemoveAll(next)
+		_ = os.RemoveAll(backup)
 		_ = os.Remove(stage)
 	}()
 	if err := os.CopyFS(next, os.DirFS(src)); err != nil {
@@ -121,10 +122,11 @@ func install(src, dst string) (bool, error) {
 		if err := os.Rename(dst, old); err != nil {
 			// On Windows, a running host (e.g. Antigravity plugin watcher) can hold a
 			// directory handle that blocks renaming dst while allowing in-place file sync.
-			if syncErr := syncDirInPlace(next, dst, sum); syncErr == nil {
+			if syncErr := syncDirInPlace(next, dst, backup, sum); syncErr == nil {
 				return true, nil
+			} else {
+				return false, fmt.Errorf("rename failed (%v); in-place sync failed: %w", err, syncErr)
 			}
-			return false, err
 		}
 	}
 	if err := os.Rename(next, dst); err != nil {
@@ -138,19 +140,43 @@ func install(src, dst string) (bool, error) {
 	return true, os.RemoveAll(old)
 }
 
-func syncDirInPlace(srcDir, dstDir, sum string) error {
+func syncDirInPlace(srcDir, dstDir, backupDir, sum string) error {
+	if err := os.CopyFS(backupDir, os.DirFS(dstDir)); err != nil {
+		return err
+	}
+	if err := applyDirInPlace(srcDir, dstDir, sum, true); err != nil {
+		_ = applyDirInPlace(backupDir, dstDir, "", false)
+		return err
+	}
+	return nil
+}
+
+func applyDirInPlace(srcDir, dstDir, wantSum string, writeMarker bool) error {
 	wantFiles := map[string]bool{marker: true}
 	wantDirs := map[string]bool{".": true}
 	err := fs.WalkDir(os.DirFS(srcDir), ".", func(rel string, d fs.DirEntry, err error) error {
-		if err != nil || rel == "." || rel == marker {
+		if err != nil || rel == "." {
 			return err
+		}
+		if writeMarker && rel == marker {
+			return nil
 		}
 		dstPath := filepath.Join(dstDir, filepath.FromSlash(rel))
 		if d.IsDir() {
 			wantDirs[rel] = true
+			if st, e := os.Lstat(dstPath); e == nil && !st.IsDir() {
+				if rmErr := os.Remove(dstPath); rmErr != nil {
+					return rmErr
+				}
+			}
 			return os.MkdirAll(dstPath, 0700)
 		}
 		wantFiles[rel] = true
+		if st, e := os.Lstat(dstPath); e == nil && st.IsDir() {
+			if rmErr := os.RemoveAll(dstPath); rmErr != nil {
+				return rmErr
+			}
+		}
 		data, err := os.ReadFile(filepath.Join(srcDir, filepath.FromSlash(rel)))
 		if err != nil {
 			return err
@@ -181,7 +207,19 @@ func syncDirInPlace(srcDir, dstDir, sum string) error {
 	}
 	sort.Slice(staleDirs, func(i, j int) bool { return len(staleDirs[i]) > len(staleDirs[j]) })
 	for _, d := range staleDirs {
-		_ = os.Remove(d)
+		if err := os.Remove(d); err != nil {
+			return err
+		}
 	}
-	return fileutil.Replace(filepath.Join(dstDir, marker), []byte(sum))
+	if !writeMarker {
+		return nil
+	}
+	post, err := digest(dstDir)
+	if err != nil {
+		return err
+	}
+	if post != wantSum {
+		return fmt.Errorf("in-place sync digest mismatch: got %s want %s", post, wantSum)
+	}
+	return fileutil.Replace(filepath.Join(dstDir, marker), []byte(wantSum))
 }

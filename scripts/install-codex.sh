@@ -21,6 +21,11 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ -n "$PROFILE_PATH" && -n "$SHARED_LIBRARY" ]]; then
+  echo "Error: cannot combine --profile and --shared-library; omit --profile to use the shared project switcher." >&2
+  exit 1
+fi
+
 PROFILE_PATH="${PROFILE_PATH:-/abs/path/to/my-project.profile.json}"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 INSTALL_ROOT="${INSTALL_ROOT:-$HOME/.codex/arturito}"
