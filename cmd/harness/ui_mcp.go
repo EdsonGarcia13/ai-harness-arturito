@@ -218,16 +218,16 @@ func registerPluginUIApp(server *mcp.Server, host *pluginHost) {
 	})
 }
 
-func resolvePluginProfile(pluginData, activePtr string) (string, error) {
+func resolvePluginProfile(pluginData, activePtr string) (profilePath string, inherited bool, err error) {
 	if env := strings.TrimSpace(os.Getenv("ARTURITO_PROFILE")); env != "" {
-		return env, nil
+		return env, false, nil
 	}
 	absDir, err := filepath.Abs(pluginData)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if err := os.MkdirAll(absDir, 0700); err != nil {
-		return "", err
+		return "", false, err
 	}
 
 	candidates := []string{activePtr}
@@ -240,28 +240,21 @@ func resolvePluginProfile(pluginData, activePtr string) (string, error) {
 		if err == nil {
 			if target := strings.TrimSpace(string(raw)); target != "" {
 				if _, err := os.Stat(target); err == nil {
-					// Persist inherited legacy selection once into the host's own pointer
-					// so later standalone changes to active-profile.txt do not overwrite it.
-					if i > 0 {
-						if err := fileutil.Replace(activePtr, []byte(target+"\n")); err != nil {
-							return "", err
-						}
-					}
-					return target, nil
+					return target, i > 0, nil
 				}
-				return "", fmt.Errorf("selected project unavailable: review %s", ptr)
+				return "", false, fmt.Errorf("selected project unavailable: review %s", ptr)
 			}
 			continue
 		}
 		if !os.IsNotExist(err) {
-			return "", err
+			return "", false, err
 		}
 	}
 	defaultProfile := filepath.Join(absDir, "default.profile.json")
 	if _, err := os.Stat(defaultProfile); os.IsNotExist(err) {
 		if _, err := review.InitProject(absDir, "default", review.ModelConfigured()); err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
-	return defaultProfile, nil
+	return defaultProfile, false, nil
 }

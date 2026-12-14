@@ -62,7 +62,7 @@ func openPluginHost(pluginData string) (*pluginHost, error) {
 		return nil, err
 	}
 	defer lock.Close()
-	profilePath, err := resolvePluginProfile(absDir, h.activePtrPath())
+	profilePath, inherited, err := resolvePluginProfile(absDir, h.activePtrPath())
 	if err != nil {
 		return nil, err
 	}
@@ -74,6 +74,14 @@ func openPluginHost(pluginData string) (*pluginHost, error) {
 	if err := h.ensureRegistered(p.ProjectName(), p.ProfilePath()); err != nil {
 		p.Close()
 		return nil, err
+	}
+	// Only persist an inherited legacy selection AFTER the profile opened and
+	// registered cleanly, so a corrupt profile never gets pinned to this host.
+	if inherited {
+		if err := fileutil.Replace(h.activePtrPath(), []byte(p.ProfilePath()+"\n")); err != nil {
+			p.Close()
+			return nil, err
+		}
 	}
 	return h, nil
 }

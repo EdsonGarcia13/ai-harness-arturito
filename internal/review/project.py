@@ -97,8 +97,8 @@ def search(req, db):
             cached[row_key] = row_data
     except sqlite3.OperationalError:
         pass
-    used = set()
-    new_vectors = []
+    used_vectors = {}
+    recomputed = set()
     ranked = []
     count = computed = 0
     for index, (title, heading, body) in enumerate(req["sections"]):
@@ -114,11 +114,11 @@ def search(req, db):
             vec = np.frombuffer(blob, dtype="<f4") if blob and len(blob) == 768 * 4 else None
             if vec is None or not math.isclose(float(np.linalg.norm(vec)), 1, abs_tol=1e-4):
                 vec = encoder.vector(tokens)
-                raw_vec = vec.astype("<f4").tobytes()
-                cached[key] = raw_vec
-                new_vectors.append((key, raw_vec))
+                blob = vec.astype("<f4").tobytes()
+                cached[key] = blob
+                recomputed.add(key)
                 computed += 1
-            used.add(key)
+            used_vectors[key] = blob
             if qv is None:
                 continue
             cosine = float(vec @ qv)
@@ -149,10 +149,13 @@ def search(req, db):
             if current != req["profile_digest"]:
                 db.execute("ROLLBACK")
                 return {"error": "profile_changed"}
-        if new_vectors:
-            db.executemany("INSERT OR REPLACE INTO vectors VALUES (?,?)", new_vectors)
         existing = {row[0] for row in db.execute("SELECT key FROM vectors")}
-        stale = [(key,) for key in existing - used]
+        # Restore any used vector evicted concurrently while this run was outside
+        # the transaction, as well as newly computed or repaired vectors.
+        to_write = [(k, v) for k, v in used_vectors.items() if k not in existing or k in recomputed]
+        if to_write:
+            db.executemany("INSERT OR REPLACE INTO vectors VALUES (?,?)", to_write)
+        stale = [(key,) for key in existing - used_vectors.keys()]
         if stale:
             db.executemany("DELETE FROM vectors WHERE key=?", stale)
         db.execute("COMMIT")

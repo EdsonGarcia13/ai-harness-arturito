@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -123,5 +124,62 @@ func TestHostFallbackPreservesLegacyActiveProfile(t *testing.T) {
 	defer h4.Close()
 	if h4.Current().ProfilePath() != orders.Profile {
 		t.Fatalf("antigravity lost persisted selection after standalone switch: want %s, got %s", orders.Profile, h4.Current().ProfilePath())
+	}
+}
+
+func TestHostFallbackDoesNotPersistCorruptLegacyProfile(t *testing.T) {
+	ctx := t.Context()
+	t.Setenv("ARTURITO_PROFILE", "")
+	t.Setenv("ARTURITO_MODEL_DIR", "")
+	library := t.TempDir()
+
+	// Create valid "orders" project first.
+	t.Setenv("ARTURITO_HOST", "")
+	h1, err := openPluginHost(library)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orders, err := h1.CreateProject(ctx, createProjectInput{Name: "orders"})
+	if err != nil {
+		h1.Close()
+		t.Fatal(err)
+	}
+	h1.Close()
+
+	// Corrupt active-profile.txt to point to an existing but invalid JSON profile.
+	corrupt := filepath.Join(library, "corrupt.profile.json")
+	if err := os.WriteFile(corrupt, []byte("{not-json"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	legacyPtr := filepath.Join(library, "active-profile.txt")
+	if err := os.WriteFile(legacyPtr, []byte(corrupt+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Opening with ARTURITO_HOST=antigravity must fail AND must NOT create active-profile-antigravity.txt.
+	t.Setenv("ARTURITO_HOST", "antigravity")
+	if hBad, err := openPluginHost(library); err == nil {
+		hBad.Close()
+		t.Fatal("expected corrupt inherited profile to fail")
+	}
+	hostPtr := filepath.Join(library, "active-profile-antigravity.txt")
+	if _, err := os.Stat(hostPtr); !os.IsNotExist(err) {
+		t.Fatalf("corrupt inherited profile must not be persisted to %s, err=%v", hostPtr, err)
+	}
+
+	// Fixing active-profile.txt to point to valid "orders" must recover Antigravity cleanly.
+	if err := os.WriteFile(legacyPtr, []byte(orders.Profile+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	hGood, err := openPluginHost(library)
+	if err != nil {
+		t.Fatalf("expected recovery after fixing active-profile.txt: %v", err)
+	}
+	defer hGood.Close()
+	if hGood.Current().ProfilePath() != orders.Profile {
+		t.Fatalf("expected orders (%s), got %s", orders.Profile, hGood.Current().ProfilePath())
+	}
+	if _, err := os.Stat(hostPtr); err != nil {
+		t.Fatalf("expected validated inherited profile persisted to %s: %v", hostPtr, err)
 	}
 }

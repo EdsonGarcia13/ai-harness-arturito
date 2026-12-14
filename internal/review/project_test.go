@@ -174,3 +174,75 @@ func TestOptionalGemmaProject(t *testing.T) {
 		t.Fatal(next, s, err)
 	}
 }
+
+func TestOptionalGemmaRestoresConcurrentlyEvictedVectors(t *testing.T) {
+	if !ModelConfigured() {
+		t.Skip("optional local encoder required")
+	}
+	if _, err := os.Stat(filepath.Join(os.Getenv("ARTURITO_MODEL_DIR"), "gemma2", "tokenizer.json")); os.IsNotExist(err) {
+		t.Skip("optional EmbeddingGemma 2 model required")
+	}
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "docs"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(dir, "docs", "notes.md"), "# Alpha\nFirst invariant.\n# Beta\nSecond invariant.")
+	p := openFixture(t, dir, "pilot", `{"vault":"docs","model":"gemma2","cache":true}`)
+	if s, err := p.Index(t.Context()); err != nil || s.Windows != 2 || s.Computed != 2 {
+		t.Fatalf("initial index: %+v err=%v", s, err)
+	}
+
+	// Deterministically reproduce concurrent eviction: delete one vector from
+	// SQLite after search() reads cached vectors and before BEGIN IMMEDIATE.
+	harnessPy := `
+import importlib.util, io, json, sqlite3, sys
+from pathlib import Path
+src = Path(sys.argv[2]).read_text(encoding="utf-8")
+code, _, _ = src.partition("\nrequest = json.load(")
+ns = {}
+exec(compile(code, sys.argv[2], "exec"), ns)
+orig_windows = ns["Encoder"].windows
+evicted = False
+db_path = sys.argv[3]
+def hooked_windows(self, title, body):
+    global evicted
+    if not evicted:
+        evicted = True
+        other = sqlite3.connect(db_path, timeout=20, isolation_level=None)
+        other.execute("BEGIN IMMEDIATE")
+        key = other.execute("SELECT key FROM vectors LIMIT 1").fetchone()[0]
+        other.execute("DELETE FROM vectors WHERE key=?", (key,))
+        other.execute("COMMIT")
+        other.close()
+    return orig_windows(self, title, body)
+ns["Encoder"].windows = hooked_windows
+db = sqlite3.connect(db_path, timeout=20, isolation_level=None)
+res = ns["search"]({
+    "sections": [["notes / Alpha", "Alpha", "First invariant."], ["notes / Beta", "Beta", "Second invariant."]],
+    "query": "",
+    "index_only": True,
+    "cache": db_path,
+}, db)
+count = db.execute("SELECT count(*) FROM vectors").fetchone()[0]
+db.close()
+print(json.dumps({"res": res, "count": count}))
+`
+	out, err := exec.Command(os.Getenv("ARTURITO_PYTHON"), "-I", "-B", "-c", harnessPy, os.Getenv("ARTURITO_MODEL_DIR"), "project.py", p.cache).CombinedOutput()
+	if err != nil {
+		t.Fatalf("concurrent eviction harness failed: %v\n%s", err, string(out))
+	}
+	var got struct {
+		Res   struct{ Computed, Windows int } `json:"res"`
+		Count int                             `json:"count"`
+	}
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("invalid output %q: %v", string(out), err)
+	}
+	if got.Res.Windows != 2 || got.Count != 2 {
+		t.Fatalf("expected concurrently evicted vector restored (windows=2, count=2), got %+v", got)
+	}
+	// Repeating Index() must compute 0 vectors because all 2 remain cached.
+	if s, err := p.Index(t.Context()); err != nil || s.Windows != 2 || s.Computed != 0 {
+		t.Fatalf("expected 0 recomputations after restore, got %+v err=%v", s, err)
+	}
+}
