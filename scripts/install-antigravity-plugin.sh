@@ -9,12 +9,14 @@ set -euo pipefail
 
 FULL=0
 PROFILE_PATH=""
+SHARED_LIBRARY=""
 MODEL_DIR="${ARTURITO_MODEL_DIR:-$HOME/.arturito-models}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --full) FULL=1; shift ;;
     --profile) PROFILE_PATH="$2"; shift 2 ;;
+    --shared-library) SHARED_LIBRARY="$2"; shift 2 ;;
     --model-dir) MODEL_DIR="$2"; shift 2 ;;
     *) PROFILE_PATH="$1"; shift ;;
   esac
@@ -45,10 +47,15 @@ cp "$REPO_ROOT/plugins/antigravity/arturito/plugin.json" "$PLUGIN_ROOT/plugin.js
 cp "$REPO_ROOT/plugins/antigravity/arturito/README.md" "$PLUGIN_ROOT/README.md"
 cp "$REPO_ROOT/docs/assets/arturito-mascot.jpg" "$PLUGIN_ROOT/assets/logo.jpg"
 
-go run "$REPO_ROOT/cmd/installskills/main.go" "$REPO_ROOT/.agents/skills" "$PLUGIN_ROOT/skills"
+(cd "$REPO_ROOT" && go run ./cmd/installskills "$REPO_ROOT/.agents/skills" "$PLUGIN_ROOT/skills")
 
 ABS_PLUGIN_ROOT="$(cd "$PLUGIN_ROOT" && pwd)"
-ENV_ENTRIES=()
+PLUGIN_DATA_ARG="\${PLUGIN_DATA}"
+if [[ -n "$SHARED_LIBRARY" ]]; then
+  mkdir -p "$SHARED_LIBRARY"
+  PLUGIN_DATA_ARG="$(cd "$SHARED_LIBRARY" && pwd)"
+fi
+ENV_ENTRIES=("\"ARTURITO_HOST\": \"antigravity\"")
 if [[ -n "$PROFILE_PATH" ]]; then
   ENV_ENTRIES+=("\"ARTURITO_PROFILE\": \"$PROFILE_PATH\"")
 fi
@@ -57,31 +64,18 @@ if [[ -n "${ARTURITO_PYTHON:-}" && -n "${ARTURITO_MODEL_DIR:-}" ]]; then
   ENV_ENTRIES+=("\"ARTURITO_MODEL_DIR\": \"$ARTURITO_MODEL_DIR\"")
 fi
 
-if [[ "${#ENV_ENTRIES[@]}" -gt 0 ]]; then
-  ENV_JSON="$(IFS=', '; echo "${ENV_ENTRIES[*]}")"
-  cat > "$MCP_TMP" <<EOF
+ENV_JSON="$(IFS=', '; echo "${ENV_ENTRIES[*]}")"
+cat > "$MCP_TMP" <<EOF
 {
   "mcpServers": {
     "arturito": {
       "command": "$ABS_PLUGIN_ROOT/bin/harness",
-      "args": ["mcp", "--plugin-data", "\${PLUGIN_DATA}"],
+      "args": ["mcp", "--plugin-data", "$PLUGIN_DATA_ARG"],
       "env": { $ENV_JSON }
     }
   }
 }
 EOF
-else
-  cat > "$MCP_TMP" <<EOF
-{
-  "mcpServers": {
-    "arturito": {
-      "command": "$ABS_PLUGIN_ROOT/bin/harness",
-      "args": ["mcp", "--plugin-data", "\${PLUGIN_DATA}"]
-    }
-  }
-}
-EOF
-fi
 mv -f "$MCP_TMP" "$PLUGIN_ROOT/mcp_config.json"
 
 echo ""

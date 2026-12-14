@@ -184,7 +184,7 @@ go install github.com/EdsonGarcia13/ai-harness-arturito/cmd/harness@latest
 
 Point both MCP configurations at the same private, local directory with `harness mcp --plugin-data <library>`. Set `ARTURITO_HOST` to `codex` in one and `antigravity` in the other. Leave `ARTURITO_PROFILE` unset for the project switcher. Both hosts need the same Python runtime and verified model. Keep the library outside checkouts and synced vaults. Only share it across hosts authorized for the same work.
 
-Create a project once, then select it in the other dashboard. Use **Link Profile** for an existing project. Each host remembers its own selection. Shared profiles use the same vault, approved memory and per-project SQLite cache. Refresh old dashboard cards before editing. Keep different clients in different projects.
+Create a project once, then select it in the other dashboard. Use **Link Profile** for an existing project. Each host remembers its own selection. Shared profiles use the same vault, approved memory and per-project SQLite cache. Refresh old dashboard cards before editing. Keep different organizations and codebases in separate projects.
 
 **Add Repo** in a cached Gemma project enables `"extract": true` on that registration. Existing registrations remain unchanged until you add that field to the desired repo entry. Core projects retain the original workflow. The dashboard preselects semantic search when local model paths are configured.
 

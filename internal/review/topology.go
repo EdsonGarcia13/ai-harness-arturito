@@ -789,7 +789,7 @@ func headingMatchesEntity(heading, entity string) (exact bool, ok bool) {
 	if h == "" || e == "" {
 		return false, false
 	}
-	// Strip inline code backticks common in Markdown contract headings (e.g. "## `OrderPlaced.v1` â€” Contract").
+	// Strip inline code backticks common in Markdown contract headings (e.g. "## `OrderPlaced.v1` - Contract").
 	hNorm := foldSpanish(strings.TrimPrefix(h, "`"))
 	eNorm := foldSpanish(e)
 	if strings.TrimSuffix(hNorm, "`") == eNorm {
@@ -809,8 +809,8 @@ func headingMatchesEntity(heading, entity string) (exact bool, ok bool) {
 	case ' ', ':', '-', '/', '(', '[', '\t':
 		return false, true
 	}
-	// Handle em-dash / en-dash UTF-8 prefixes (e.g. "OrderPlaced.v1 â€” Contract").
-	if strings.HasPrefix(rest, "â€”") || strings.HasPrefix(rest, "â€“") {
+	// Handle em-dash / en-dash UTF-8 prefixes (e.g. "OrderPlaced.v1\u2014Contract").
+	if strings.HasPrefix(rest, "\u2014") || strings.HasPrefix(rest, "\u2013") {
 		return false, true
 	}
 	return false, false

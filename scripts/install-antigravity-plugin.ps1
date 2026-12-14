@@ -10,6 +10,7 @@
 [CmdletBinding()]
 param(
     [string]$Profile = "",
+    [string]$SharedLibrary = "",
     [switch]$Full,
     [string]$ModelDir = (Join-Path $env:USERPROFILE ".arturito-models"),
     [string]$Python = "",
@@ -92,16 +93,29 @@ Copy-Item (Join-Path $repoRoot "plugins\antigravity\arturito\plugin.json") (Join
 Copy-Item (Join-Path $repoRoot "plugins\antigravity\arturito\README.md") (Join-Path $PluginRoot "README.md") -Force
 Copy-Item (Join-Path $repoRoot "docs\assets\arturito-mascot.jpg") (Join-Path $assetsDir "logo.jpg") -Force
 
-& $GoExe run (Join-Path $repoRoot "cmd/installskills/main.go") (Join-Path $repoRoot ".agents/skills") $skillsDir
-if ($LASTEXITCODE -ne 0) { throw "skill installation failed" }
-
-$exePath = (Resolve-Path (Join-Path $binDir "harness.exe")).Path
-$serverEntry = [ordered]@{
-    command = $exePath
-    args    = @('mcp', '--plugin-data', '${PLUGIN_DATA}')
+Push-Location $repoRoot
+try {
+    & $GoExe run ./cmd/installskills (Join-Path $repoRoot ".agents/skills") $skillsDir
+    if ($LASTEXITCODE -ne 0) { throw "skill installation failed" }
+} finally {
+    Pop-Location
 }
 
-$envMap = [ordered]@{}
+$exePath = (Resolve-Path (Join-Path $binDir "harness.exe")).Path
+$pluginDataArg = if ($SharedLibrary) {
+    New-Item -ItemType Directory -Force -Path $SharedLibrary | Out-Null
+    (Resolve-Path $SharedLibrary).Path
+} else {
+    '${PLUGIN_DATA}'
+}
+$serverEntry = [ordered]@{
+    command = $exePath
+    args    = @('mcp', '--plugin-data', $pluginDataArg)
+}
+
+$envMap = [ordered]@{
+    ARTURITO_HOST = "antigravity"
+}
 if ($Profile) {
     $envMap["ARTURITO_PROFILE"] = (Resolve-Path $Profile).Path
 }
@@ -109,9 +123,7 @@ if ($env:ARTURITO_PYTHON -and $env:ARTURITO_MODEL_DIR) {
     $envMap["ARTURITO_PYTHON"] = $env:ARTURITO_PYTHON
     $envMap["ARTURITO_MODEL_DIR"] = $env:ARTURITO_MODEL_DIR
 }
-if ($envMap.Count -gt 0) {
-    $serverEntry["env"] = $envMap
-}
+$serverEntry["env"] = $envMap
 
 $mcpConfig = [ordered]@{
     mcpServers = [ordered]@{

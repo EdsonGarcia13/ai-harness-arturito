@@ -8,6 +8,7 @@
 [CmdletBinding()]
 param(
     [string]$Profile = "",
+    [string]$SharedLibrary = "",
     [switch]$Full,
     [string]$ModelDir = (Join-Path $env:USERPROFILE ".arturito-models"),
     [string]$Python = "",
@@ -39,23 +40,40 @@ try {
     Pop-Location
 }
 
-& $GoExe run (Join-Path $repoRoot "cmd/installskills/main.go") (Join-Path $repoRoot ".agents/skills") $codexSkills
-if ($LASTEXITCODE -ne 0) { throw "skill installation failed" }
+Push-Location $repoRoot
+try {
+    & $GoExe run ./cmd/installskills (Join-Path $repoRoot ".agents/skills") $codexSkills
+    if ($LASTEXITCODE -ne 0) { throw "skill installation failed" }
+} finally {
+    Pop-Location
+}
 
-$profileDisplay = if ($Profile) { (Resolve-Path $Profile).Path } else { "C:\path\to\my-project.profile.json" }
 $escapedBin = $binPath.Replace("\", "\\")
-$escapedProf = $profileDisplay.Replace("\", "\\")
-
 Write-Host ""
 Write-Host "Bzz-click! Installed Arturito binary. Checked bundled skills in $codexSkills" -ForegroundColor Green
 Write-Host "Add this block to ~/.codex/config.toml when you want MCP enabled (or comment it out to pause):"
 Write-Host ""
 Write-Host "[mcp_servers.arturito]"
 Write-Host "command = `"$escapedBin`""
-Write-Host "args = [`"mcp`", `"--profile`", `"$escapedProf`"]"
-if ($env:ARTURITO_PYTHON -and $env:ARTURITO_MODEL_DIR) {
+if ($SharedLibrary) {
+    New-Item -ItemType Directory -Force -Path $SharedLibrary | Out-Null
+    $escapedLib = (Resolve-Path $SharedLibrary).Path.Replace("\", "\\")
+    Write-Host "args = [`"mcp`", `"--plugin-data`", `"$escapedLib`"]"
     Write-Host ""
     Write-Host "[mcp_servers.arturito.env]"
-    Write-Host "ARTURITO_PYTHON = `"$($env:ARTURITO_PYTHON.Replace('\', '\\'))`""
-    Write-Host "ARTURITO_MODEL_DIR = `"$($env:ARTURITO_MODEL_DIR.Replace('\', '\\'))`""
+    Write-Host 'ARTURITO_HOST = "codex"'
+    if ($env:ARTURITO_PYTHON -and $env:ARTURITO_MODEL_DIR) {
+        Write-Host "ARTURITO_PYTHON = `"$($env:ARTURITO_PYTHON.Replace('\', '\\'))`""
+        Write-Host "ARTURITO_MODEL_DIR = `"$($env:ARTURITO_MODEL_DIR.Replace('\', '\\'))`""
+    }
+} else {
+    $profileDisplay = if ($Profile) { (Resolve-Path $Profile).Path } else { "C:\path\to\my-project.profile.json" }
+    $escapedProf = $profileDisplay.Replace("\", "\\")
+    Write-Host "args = [`"mcp`", `"--profile`", `"$escapedProf`"]"
+    if ($env:ARTURITO_PYTHON -and $env:ARTURITO_MODEL_DIR) {
+        Write-Host ""
+        Write-Host "[mcp_servers.arturito.env]"
+        Write-Host "ARTURITO_PYTHON = `"$($env:ARTURITO_PYTHON.Replace('\', '\\'))`""
+        Write-Host "ARTURITO_MODEL_DIR = `"$($env:ARTURITO_MODEL_DIR.Replace('\', '\\'))`""
+    }
 }

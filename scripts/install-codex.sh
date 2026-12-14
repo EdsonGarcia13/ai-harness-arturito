@@ -8,12 +8,14 @@ set -euo pipefail
 
 FULL=0
 PROFILE_PATH=""
+SHARED_LIBRARY=""
 MODEL_DIR="${ARTURITO_MODEL_DIR:-$HOME/.arturito-models}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --full) FULL=1; shift ;;
     --profile) PROFILE_PATH="$2"; shift 2 ;;
+    --shared-library) SHARED_LIBRARY="$2"; shift 2 ;;
     --model-dir) MODEL_DIR="$2"; shift 2 ;;
     *) PROFILE_PATH="$1"; shift ;;
   esac
@@ -37,8 +39,30 @@ mkdir -p "$INSTALL_ROOT/bin" "$CODEX_SKILLS"
 echo "[Arturito] Building harness into $INSTALL_ROOT/bin/harness ..."
 (cd "$REPO_ROOT" && go build -o "$INSTALL_ROOT/bin/harness" ./cmd/harness)
 
-go run "$REPO_ROOT/cmd/installskills/main.go" "$REPO_ROOT/.agents/skills" "$CODEX_SKILLS"
+(cd "$REPO_ROOT" && go run ./cmd/installskills "$REPO_ROOT/.agents/skills" "$CODEX_SKILLS")
 
+if [[ -n "$SHARED_LIBRARY" ]]; then
+mkdir -p "$SHARED_LIBRARY"
+ABS_LIB="$(cd "$SHARED_LIBRARY" && pwd)"
+cat <<EOF
+
+Bzz-click! Installed Arturito binary. Checked bundled skills in $CODEX_SKILLS
+Add this block to ~/.codex/config.toml when you want MCP enabled (or comment it out to pause):
+
+[mcp_servers.arturito]
+command = "$INSTALL_ROOT/bin/harness"
+args = ["mcp", "--plugin-data", "$ABS_LIB"]
+
+[mcp_servers.arturito.env]
+ARTURITO_HOST = "codex"
+EOF
+if [[ -n "${ARTURITO_PYTHON:-}" && -n "${ARTURITO_MODEL_DIR:-}" ]]; then
+cat <<EOF
+ARTURITO_PYTHON = "$ARTURITO_PYTHON"
+ARTURITO_MODEL_DIR = "$ARTURITO_MODEL_DIR"
+EOF
+fi
+else
 cat <<EOF
 
 Bzz-click! Installed Arturito binary. Checked bundled skills in $CODEX_SKILLS
@@ -56,4 +80,5 @@ cat <<EOF
 ARTURITO_PYTHON = "$ARTURITO_PYTHON"
 ARTURITO_MODEL_DIR = "$ARTURITO_MODEL_DIR"
 EOF
+fi
 fi

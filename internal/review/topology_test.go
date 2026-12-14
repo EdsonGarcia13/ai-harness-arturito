@@ -334,11 +334,11 @@ func TestGraphRulesVaultBridgeAndTopologyRouting(t *testing.T) {
 		t.Fatalf("unmatched domain rule must not drop topology_targets, got %+v err=%v", keepTop, err)
 	}
 
-	// (b) Backtick-wrapped contract headings (common in Obsidian/Markdown) must match.
-	put(t, filepath.Join(dir, "vault", "Contracts.md"), "## `OrderPlaced.v1` — Backtick Contract\nPayload fields.\n")
+	// (b) Backtick-wrapped and unspaced em-dash/en-dash contract headings must match.
+	put(t, filepath.Join(dir, "vault", "Contracts.md"), "## `OrderPlaced.v1`\u2014Backtick Contract\nPayload fields.\n## orders.events.v1\u2013Topic\nPartition key.\n")
 	btImp, err := p.Impact(ImpactInput{Target: "OrderPlaced.v1"})
-	if err != nil || len(btImp.Contracts) != 1 || btImp.Contracts[0].Entity != "OrderPlaced.v1" {
-		t.Fatalf("expected backtick-wrapped heading to match, got %+v err=%v", btImp.Contracts, err)
+	if err != nil || len(btImp.Contracts) != 2 || btImp.Contracts[0].Entity != "OrderPlaced.v1" {
+		t.Fatalf("expected backtick/em-dash/en-dash headings to match, got %+v err=%v", btImp.Contracts, err)
 	}
 
 	// (c) Long-lived Project hot-reloads newly added topology.json during Route().

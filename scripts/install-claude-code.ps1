@@ -41,8 +41,13 @@ try {
     Pop-Location
 }
 
-& $GoExe run (Join-Path $repoRoot "cmd/installskills/main.go") (Join-Path $repoRoot ".agents/skills") $claudeSkills
-if ($LASTEXITCODE -ne 0) { throw "skill installation failed" }
+Push-Location $repoRoot
+try {
+    & $GoExe run ./cmd/installskills (Join-Path $repoRoot ".agents/skills") $claudeSkills
+    if ($LASTEXITCODE -ne 0) { throw "skill installation failed" }
+} finally {
+    Pop-Location
+}
 
 $profileDisplay = if ($Profile) { (Resolve-Path $Profile).Path } else { "C:\path\to\my-project.profile.json" }
 $mcpArgs = @("mcp", "add", "--scope", "user", "arturito")

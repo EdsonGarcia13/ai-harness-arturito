@@ -39,7 +39,7 @@ mkdir -p "$INSTALL_ROOT/bin" "$CLAUDE_SKILLS"
 echo "[Arturito] Building harness into $INSTALL_ROOT/bin/harness ..."
 (cd "$REPO_ROOT" && go build -o "$INSTALL_ROOT/bin/harness" ./cmd/harness)
 
-go run "$REPO_ROOT/cmd/installskills/main.go" "$REPO_ROOT/.agents/skills" "$CLAUDE_SKILLS"
+(cd "$REPO_ROOT" && go run ./cmd/installskills "$REPO_ROOT/.agents/skills" "$CLAUDE_SKILLS")
 
 MCP_ARGS=(mcp add --scope user arturito)
 if [[ -n "${ARTURITO_PYTHON:-}" && -n "${ARTURITO_MODEL_DIR:-}" ]]; then

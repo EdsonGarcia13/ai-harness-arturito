@@ -8,6 +8,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
+
+	"github.com/EdsonGarcia13/ai-harness-arturito/internal/fileutil"
 )
 
 const marker = ".arturito-sha256"
@@ -66,6 +69,7 @@ func install(src, dst string) (bool, error) {
 	if err != nil && !os.IsNotExist(err) {
 		return false, err
 	}
+	actual := ""
 	if exists {
 		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 			return false, nil
@@ -79,12 +83,15 @@ func install(src, dst string) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		actual, err := digest(dst)
+		actual, err = digest(dst)
 		if err != nil || actual != string(expected) {
 			return false, nil
 		}
 	}
 
+	if err := os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
+		return false, err
+	}
 	stage, err := os.MkdirTemp(filepath.Dir(dst), ".arturito-install-*")
 	if err != nil {
 		return false, err
@@ -102,11 +109,21 @@ func install(src, dst string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	// Already up-to-date: skip unnecessary directory rename (which fails on
+	// Windows when an IDE file watcher holds a handle on the skill directory).
+	if exists && sum == actual {
+		return true, nil
+	}
 	if err := os.WriteFile(filepath.Join(next, marker), []byte(sum), 0600); err != nil {
 		return false, err
 	}
 	if exists {
 		if err := os.Rename(dst, old); err != nil {
+			// On Windows, a running host (e.g. Antigravity plugin watcher) can hold a
+			// directory handle that blocks renaming dst while allowing in-place file sync.
+			if syncErr := syncDirInPlace(next, dst, sum); syncErr == nil {
+				return true, nil
+			}
 			return false, err
 		}
 	}
@@ -119,4 +136,52 @@ func install(src, dst string) (bool, error) {
 		return false, err
 	}
 	return true, os.RemoveAll(old)
+}
+
+func syncDirInPlace(srcDir, dstDir, sum string) error {
+	wantFiles := map[string]bool{marker: true}
+	wantDirs := map[string]bool{".": true}
+	err := fs.WalkDir(os.DirFS(srcDir), ".", func(rel string, d fs.DirEntry, err error) error {
+		if err != nil || rel == "." || rel == marker {
+			return err
+		}
+		dstPath := filepath.Join(dstDir, filepath.FromSlash(rel))
+		if d.IsDir() {
+			wantDirs[rel] = true
+			return os.MkdirAll(dstPath, 0700)
+		}
+		wantFiles[rel] = true
+		data, err := os.ReadFile(filepath.Join(srcDir, filepath.FromSlash(rel)))
+		if err != nil {
+			return err
+		}
+		return fileutil.Replace(dstPath, data)
+	})
+	if err != nil {
+		return err
+	}
+	var staleDirs []string
+	err = fs.WalkDir(os.DirFS(dstDir), ".", func(rel string, d fs.DirEntry, err error) error {
+		if err != nil || rel == "." || rel == marker {
+			return err
+		}
+		if d.IsDir() {
+			if !wantDirs[rel] {
+				staleDirs = append(staleDirs, filepath.Join(dstDir, filepath.FromSlash(rel)))
+			}
+			return nil
+		}
+		if !wantFiles[rel] {
+			return os.Remove(filepath.Join(dstDir, filepath.FromSlash(rel)))
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	sort.Slice(staleDirs, func(i, j int) bool { return len(staleDirs[i]) > len(staleDirs[j]) })
+	for _, d := range staleDirs {
+		_ = os.Remove(d)
+	}
+	return fileutil.Replace(filepath.Join(dstDir, marker), []byte(sum))
 }
