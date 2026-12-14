@@ -41,6 +41,16 @@ Arturito is a compact, local-first plug-in harness built in Go. Plug it into <st
   <sub><em>20-second loop: Repo Auto-Discovery (Kafka · Avro · Liquibase · MongoDB · REST) → Smart Preload (−80% repeated tokens) → 1-Call Blast Radius + 1-Hop Neighbor Rules + Vault Contract Refs → SHA-256 Drift Halt.</em></sub>
 </div>
 
+<details>
+<summary><strong>📱 Vertical 9:16 Happy-Path Walkthrough (Create Project → Register Repos → Ship Safely) + MP4 Download</strong></summary>
+<br/>
+<div align="center">
+  <img src="docs/assets/arturito-reel-vertical.gif" alt="Arturito 9:16 Vertical Walkthrough: New Project, Add Repos, Happy-Path Prompt, Blast Radius & Verified Ship" width="360" />
+  <br/>
+  <sub><em>Download the H.264 MP4 for Reels / Shorts / LinkedIn: <a href="docs/assets/arturito-reel-vertical.mp4">docs/assets/arturito-reel-vertical.mp4</a></em></sub>
+</div>
+</details>
+
 ---
 
 ## ⚡ Why Arturito?
