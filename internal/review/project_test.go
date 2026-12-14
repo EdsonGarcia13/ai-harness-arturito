@@ -246,3 +246,162 @@ print(json.dumps({"res": res, "count": count}))
 		t.Fatalf("expected 0 recomputations after restore, got %+v err=%v", s, err)
 	}
 }
+
+// TestProjectPyConcurrencyAndVaultFreshnessWithoutGemma exercises the real
+// project.py transaction, concurrent eviction restore, and vault_changed guard
+// in CI without requiring Gemma ONNX weights or third-party Python packages.
+func TestProjectPyConcurrencyAndVaultFreshnessWithoutGemma(t *testing.T) {
+	py := strings.TrimSpace(os.Getenv("ARTURITO_PYTHON"))
+	if py == "" {
+		for _, cand := range []string{"python3", "python"} {
+			if found, err := exec.LookPath(cand); err == nil {
+				if exec.Command(found, "-c", "import sqlite3").Run() == nil {
+					py = found
+					break
+				}
+			}
+		}
+	}
+	if py == "" {
+		t.Skip("python with stdlib sqlite3 required")
+	}
+
+	dir := t.TempDir()
+	vault := filepath.Join(dir, "vault")
+	for _, d := range []string{
+		filepath.Join(vault, "a"),
+		filepath.Join(vault, "a-b"),
+		filepath.Join(vault, "attachments"),
+		filepath.Join(vault, "adjuntos"),
+	} {
+		if err := os.MkdirAll(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	notePath := filepath.Join(vault, "a", "retry.md")
+	put(t, notePath, "# Retry Policy\nAllow five retries.\n")
+	put(t, filepath.Join(vault, "a-b", "other.md"), "# Other\nSecondary note.\n")
+	put(t, filepath.Join(vault, ".hidden.md"), "# Secret\nIgnored.\n")
+	put(t, filepath.Join(vault, "attachments", "ignore.md"), "# Ignored\nAttachment.\n")
+	put(t, filepath.Join(vault, "adjuntos", "ignorado.md"), "# Ignorado\nAdjunto.\n")
+
+	p := openFixture(t, dir, "ci", `{"vault":"vault","model":"none"}`)
+	goDigest, err := p.notes.digest()
+	if err != nil || len(goDigest) != 64 {
+		t.Fatalf("unexpected Go vault digest: %q err=%v", goDigest, err)
+	}
+
+	dbPath := filepath.Join(dir, "cache.sqlite")
+	script := `
+import hashlib, json, math, sqlite3, struct, sys, types
+from pathlib import Path
+
+# Lightweight stdlib-only stubs for numpy/onnxruntime/tokenizers so CI runs
+# the real project.py search() and vault_digest() without Gemma weights.
+class FakeVec(list):
+    def __matmul__(self, other):
+        return sum(a * b for a, b in zip(self, other))
+    def astype(self, _dtype):
+        return self
+    def tobytes(self):
+        return struct.pack("<768f", *self)
+
+class FakeArr:
+    def __init__(self, vals):
+        self.vals = vals
+    def tobytes(self):
+        return struct.pack(f"<{len(self.vals)}i", *self.vals)
+
+np_mod = types.ModuleType("numpy")
+np_mod.int64 = int
+np_mod.float32 = float
+np_mod.asarray = lambda vals, dtype=None: FakeArr(vals)
+np_mod.frombuffer = lambda b, dtype=None: FakeVec(struct.unpack("<768f", b))
+np_mod.linalg = types.SimpleNamespace(norm=lambda v: math.sqrt(sum(x * x for x in v)))
+sys.modules["numpy"] = np_mod
+sys.modules["onnxruntime"] = types.ModuleType("onnxruntime")
+sys.modules["tokenizers"] = types.ModuleType("tokenizers")
+
+src = Path(sys.argv[2]).read_text(encoding="utf-8")
+code, _, _ = src.partition("\nrequest = json.load(")
+ns = {}
+exec(compile(code, sys.argv[2], "exec"), ns)
+
+vault_dir = sys.argv[3]
+go_digest = sys.argv[4]
+db_path = sys.argv[5]
+note_path = Path(sys.argv[6])
+
+py_digest = ns["vault_digest"](vault_dir)
+assert py_digest == go_digest, f"vault digest mismatch: py={py_digest} go={go_digest}"
+
+class StubEncoder:
+    limit = 512
+    floor = 0.60
+    query_prefix = "q: "
+    salt = b"stub-salt"
+    hook = None
+    def __init__(self):
+        self.tok = types.SimpleNamespace(encode=lambda s: types.SimpleNamespace(ids=[ord(c) for c in s[:32]]))
+    def windows(self, title, body):
+        if StubEncoder.hook:
+            h = StubEncoder.hook
+            StubEncoder.hook = None
+            h()
+        toks = [ord(c) for c in (title + "|" + body)[:64]]
+        yield 0, len(body), toks
+    def vector(self, tokens):
+        h = hashlib.sha256(bytes(t % 256 for t in tokens)).digest()
+        vals = [((h[i % len(h)] / 255.0) - 0.5) for i in range(768)]
+        n = math.sqrt(sum(x * x for x in vals))
+        return FakeVec([x / n for x in vals])
+
+ns["Encoder"] = StubEncoder
+db = sqlite3.connect(db_path, timeout=20, isolation_level=None)
+
+v1_sections = [["retry / Retry Policy", "Retry Policy", "Allow five retries."], ["other / Other", "Other", "Secondary note."]]
+# 1) Initial index of v1 (2 vectors).
+r1 = ns["search"]({"sections": v1_sections, "query": "", "index_only": True, "vault_dir": vault_dir, "vault_digest": py_digest}, db)
+assert r1["windows"] == 2 and r1["computed"] == 2, r1
+assert db.execute("SELECT count(*) FROM vectors").fetchone()[0] == 2
+
+# 2) Concurrent eviction restore: another connection deletes 1 vector after initial SELECT.
+def evict_one():
+    other = sqlite3.connect(db_path, timeout=20, isolation_level=None)
+    other.execute("BEGIN IMMEDIATE")
+    k = other.execute("SELECT key FROM vectors LIMIT 1").fetchone()[0]
+    other.execute("DELETE FROM vectors WHERE key=?", (k,))
+    other.execute("COMMIT")
+    other.close()
+
+StubEncoder.hook = evict_one
+r2 = ns["search"]({"sections": v1_sections, "query": "", "index_only": True, "vault_dir": vault_dir, "vault_digest": py_digest}, db)
+assert r2["windows"] == 2 and r2["computed"] == 0, r2
+assert db.execute("SELECT count(*) FROM vectors").fetchone()[0] == 2, "evicted vector was not restored"
+
+# 3) Concurrent vault edit: while slow query runs on v1, vault changes to v2 and host B indexes v2.
+#    Slow v1 query must abort with vault_changed and MUST NOT restore v1 vectors or delete v2 vectors.
+v2_keys = []
+def edit_and_index_v2():
+    note_path.write_text("# Retry Policy\nAllow two retries.\n", encoding="utf-8")
+    v2_digest = ns["vault_digest"](vault_dir)
+    other = sqlite3.connect(db_path, timeout=20, isolation_level=None)
+    v2_sections = [["retry / Retry Policy", "Retry Policy", "Allow two retries."], ["other / Other", "Other", "Secondary note."]]
+    rb = ns["search"]({"sections": v2_sections, "query": "", "index_only": True, "vault_dir": vault_dir, "vault_digest": v2_digest}, other)
+    assert rb["windows"] == 2 and rb["computed"] == 1, rb
+    v2_keys.extend(sorted(row[0] for row in other.execute("SELECT key FROM vectors")))
+    other.close()
+
+StubEncoder.hook = edit_and_index_v2
+r3 = ns["search"]({"sections": v1_sections, "query": "retries", "vault_dir": vault_dir, "vault_digest": py_digest}, db)
+assert r3 == {"error": "vault_changed"}, f"expected vault_changed, got {r3}"
+after_keys = sorted(row[0] for row in db.execute("SELECT key FROM vectors"))
+assert after_keys == v2_keys, "stale v1 run overwrote v2 cache vectors!"
+db.close()
+print("CI_PYTHON_CONCURRENCY_OK")
+`
+	out, err := exec.Command(py, "-I", "-B", "-c", script, dir, "project.py", vault, goDigest, dbPath, notePath).CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "CI_PYTHON_CONCURRENCY_OK") {
+		t.Fatalf("project.py CI concurrency test failed: err=%v\n%s", err, string(out))
+	}
+}

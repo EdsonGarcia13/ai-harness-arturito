@@ -28,6 +28,40 @@ def verified(path, expected):
     return str(path)
 
 
+def vault_digest(vault_dir):
+    root = Path(vault_dir)
+    if not root.is_dir():
+        raise OSError("vault unavailable")
+    entries = []
+    total = 0
+
+    def walk(cur, prefix):
+        nonlocal total
+        for child in cur.iterdir():
+            name = child.name
+            low = name.lower()
+            if name.startswith(".") or low in ("attachments", "adjuntos") or child.is_symlink():
+                continue
+            rel = f"{prefix}/{name}" if prefix else name
+            if child.is_dir():
+                walk(child, rel)
+            elif child.is_file() and low.endswith(".md"):
+                if len(entries) >= 500:
+                    raise OSError("vault limit")
+                data = child.read_bytes()
+                total += len(data)
+                if len(data) > 512 * 1024 or total > 8 * 1024 * 1024:
+                    raise OSError("vault limit")
+                entries.append(f"{rel}\x00{hashlib.sha256(data).hexdigest()}\n")
+
+    walk(root, "")
+    entries.sort()
+    h = hashlib.sha256()
+    for item in entries:
+        h.update(item.encode("utf-8"))
+    return h.hexdigest()
+
+
 class Encoder:
     limit = 512
     floor = 0.60
@@ -149,6 +183,17 @@ def search(req, db):
             if current != req["profile_digest"]:
                 db.execute("ROLLBACK")
                 return {"error": "profile_changed"}
+        # Never persist stale vectors if the vault Markdown notes changed while
+        # ONNX inference ran outside the SQLite write transaction.
+        if req.get("vault_dir"):
+            try:
+                cur_vault = vault_digest(req["vault_dir"])
+            except OSError:
+                db.execute("ROLLBACK")
+                return {"error": "vault_changed"}
+            if cur_vault != req["vault_digest"]:
+                db.execute("ROLLBACK")
+                return {"error": "vault_changed"}
         existing = {row[0] for row in db.execute("SELECT key FROM vectors")}
         # Restore any used vector evicted concurrently while this run was outside
         # the transaction, as well as newly computed or repaired vectors.

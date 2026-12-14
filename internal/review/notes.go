@@ -90,8 +90,18 @@ func splitNote(source, text string, visit func(part)) {
 }
 
 func (n Notes) walk(visit func(part)) error {
+	_, err := n.walkWithDigest(visit)
+	return err
+}
+
+func (n Notes) digest() (string, error) {
+	return n.walkWithDigest(nil)
+}
+
+func (n Notes) walkWithDigest(visit func(part)) (string, error) {
 	total, count := 0, 0
-	return fs.WalkDir(n.Files, ".", func(name string, d fs.DirEntry, err error) error {
+	var entries []string
+	err := fs.WalkDir(n.Files, ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return errors.New("cannot scan configured notes folder")
 		}
@@ -124,15 +134,27 @@ func (n Notes) walk(visit func(part)) error {
 		if len(b) > maxNote || total > maxTotal {
 			return errors.New("notes exceed 512 KiB per file or 8 MiB total")
 		}
-		splitNote(n.Prefix+name, strings.TrimPrefix(strings.ReplaceAll(string(b), "\r\n", "\n"), "\ufeff"), func(p part) {
-			if n.scope != "" {
-				key := sha256.Sum256([]byte(n.scope + "\x00" + p.ref))
-				p.ref = fmt.Sprintf("%x", key[:12])
-			}
-			visit(p)
-		})
+		entries = append(entries, fmt.Sprintf("%s\x00%x\n", name, sha256.Sum256(b)))
+		if visit != nil {
+			splitNote(n.Prefix+name, strings.TrimPrefix(strings.ReplaceAll(string(b), "\r\n", "\n"), "\ufeff"), func(p part) {
+				if n.scope != "" {
+					key := sha256.Sum256([]byte(n.scope + "\x00" + p.ref))
+					p.ref = fmt.Sprintf("%x", key[:12])
+				}
+				visit(p)
+			})
+		}
 		return nil
 	})
+	if err != nil {
+		return "", err
+	}
+	sort.Strings(entries)
+	h := sha256.New()
+	for _, item := range entries {
+		h.Write([]byte(item))
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
 
 func clip(s string, limit int) string {

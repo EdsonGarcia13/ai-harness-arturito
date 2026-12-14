@@ -62,7 +62,7 @@ func openPluginHost(pluginData string) (*pluginHost, error) {
 		return nil, err
 	}
 	defer lock.Close()
-	profilePath, inherited, err := resolvePluginProfile(absDir, h.activePtrPath())
+	profilePath, persistPtr, err := resolvePluginProfile(absDir, h.activePtrPath())
 	if err != nil {
 		return nil, err
 	}
@@ -75,9 +75,11 @@ func openPluginHost(pluginData string) (*pluginHost, error) {
 		p.Close()
 		return nil, err
 	}
-	// Only persist an inherited legacy selection AFTER the profile opened and
-	// registered cleanly, so a corrupt profile never gets pinned to this host.
-	if inherited {
+	// Persist the host's initial selection (inherited legacy or fresh default)
+	// ONLY after OpenProject and ensureRegistered succeed, so a corrupt profile
+	// is never pinned and later standalone edits to active-profile.txt cannot
+	// hijack this host on restart.
+	if persistPtr {
 		if err := fileutil.Replace(h.activePtrPath(), []byte(p.ProfilePath()+"\n")); err != nil {
 			p.Close()
 			return nil, err

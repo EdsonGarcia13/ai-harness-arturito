@@ -183,3 +183,42 @@ func TestHostFallbackDoesNotPersistCorruptLegacyProfile(t *testing.T) {
 		t.Fatalf("expected validated inherited profile persisted to %s: %v", hostPtr, err)
 	}
 }
+
+func TestFreshNamedHostDefaultPointerIsolatedFromLaterStandaloneSwitch(t *testing.T) {
+	ctx := t.Context()
+	t.Setenv("ARTURITO_PROFILE", "")
+	t.Setenv("ARTURITO_MODEL_DIR", "")
+	library := t.TempDir()
+
+	// Named host opens a brand-new library on "default".
+	t.Setenv("ARTURITO_HOST", "antigravity")
+	h1, err := openPluginHost(library)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaultProf := h1.Current().ProfilePath()
+	h1.Close()
+
+	// Standalone host later creates and switches active-profile.txt to "payments".
+	t.Setenv("ARTURITO_HOST", "")
+	h2, err := openPluginHost(library)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h2.CreateProject(ctx, createProjectInput{Name: "payments"}); err != nil {
+		h2.Close()
+		t.Fatal(err)
+	}
+	h2.Close()
+
+	// Restarting Antigravity must remain on "default", not silently switch to "payments".
+	t.Setenv("ARTURITO_HOST", "antigravity")
+	h3, err := openPluginHost(library)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h3.Close()
+	if h3.Current().ProfilePath() != defaultProf {
+		t.Fatalf("named host silently jumped from default (%s) to %s after standalone switch", defaultProf, h3.Current().ProfilePath())
+	}
+}

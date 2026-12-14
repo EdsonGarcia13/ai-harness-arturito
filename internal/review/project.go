@@ -458,7 +458,7 @@ func (p *Project) retrieve(ctx context.Context, in SearchInput, mode retrievalMo
 		title := strings.TrimSuffix(filepath.Base(s.source), filepath.Ext(s.source)) + " / " + s.heading
 		sections = append(sections, [3]string{clip(title, 160), s.heading, s.body})
 	}
-	err := p.notes.walk(visit)
+	vaultDigest, err := p.notes.walkWithDigest(visit)
 	if err != nil {
 		return page, Stats{}, err
 	}
@@ -506,6 +506,9 @@ func (p *Project) retrieve(ctx context.Context, in SearchInput, mode retrievalMo
 		if err := p.CheckSources(); err != nil {
 			return page, Stats{}, err
 		}
+		if curVault, err := p.notes.digest(); err != nil || curVault != vaultDigest {
+			return page, Stats{}, errors.New("vault notes changed while searching: retry")
+		}
 		out, err := evidence(in.Query, parts, ranked)
 		return out, Stats{Keywords: true}, err
 	}
@@ -520,6 +523,10 @@ func (p *Project) retrieve(ctx context.Context, in SearchInput, mode retrievalMo
 	if p.cache != "" && p.profilePath != "" {
 		request["profile"] = p.profilePath
 		request["profile_digest"] = fmt.Sprintf("%x", profileDigest)
+	}
+	if p.vaultPath != "" {
+		request["vault_dir"] = p.vaultPath
+		request["vault_digest"] = vaultDigest
 	}
 	input, err := json.Marshal(request)
 	if err != nil {
@@ -546,6 +553,8 @@ func (p *Project) retrieve(ctx context.Context, in SearchInput, mode retrievalMo
 		return page, Stats{}, errors.New("shorten the query to fit the embedding model")
 	case "profile_changed":
 		return page, Stats{}, errors.New("profile changed while indexing: retry")
+	case "vault_changed":
+		return page, Stats{}, errors.New("vault notes changed while searching: retry")
 	case "capacity":
 		return page, Stats{}, errors.New("select a smaller vault: maximum 4096 windows")
 	case "":
@@ -554,6 +563,9 @@ func (p *Project) retrieve(ctx context.Context, in SearchInput, mode retrievalMo
 	}
 	if err := p.CheckSources(); err != nil {
 		return page, Stats{}, err
+	}
+	if curVault, err := p.notes.digest(); err != nil || curVault != vaultDigest {
+		return page, Stats{}, errors.New("vault notes changed while searching: retry")
 	}
 	// A different host can edit an unwatched manifest while Gemma runs.
 	if len(observed) > 0 {

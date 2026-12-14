@@ -218,7 +218,7 @@ func registerPluginUIApp(server *mcp.Server, host *pluginHost) {
 	})
 }
 
-func resolvePluginProfile(pluginData, activePtr string) (profilePath string, inherited bool, err error) {
+func resolvePluginProfile(pluginData, activePtr string) (profilePath string, persistPtr bool, err error) {
 	if env := strings.TrimSpace(os.Getenv("ARTURITO_PROFILE")); env != "" {
 		return env, false, nil
 	}
@@ -256,5 +256,5 @@ func resolvePluginProfile(pluginData, activePtr string) (profilePath string, inh
 			return "", false, err
 		}
 	}
-	return defaultProfile, false, nil
+	return defaultProfile, true, nil
 }
