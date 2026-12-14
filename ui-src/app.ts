@@ -12,6 +12,9 @@ type ProjectEntry = {
 };
 
 type DashboardData = {
+  semantic_available?: boolean;
+  index_warning?: string;
+  index?: { computed: number; windows: number };
   edit_revision?: string;
   kind: "dashboard";
   project_name?: string;
@@ -266,6 +269,7 @@ function renderDashboard(d: DashboardData): void {
   for (const k of d.stale_rules ?? []) alerts.push(`Rule "${k}" is STALE — review source/test before reuse`);
   for (const k of d.observed_rules ?? []) alerts.push(`Rule "${k}" is OBSERVED — needs characterization test`);
   for (const h of d.duplicate_headings ?? []) alerts.push(`Duplicate heading: ${h}`);
+  if (d.index_warning) alerts.push(`Index pending. ${d.index_warning}`);
   for (const t of d.topology_issues ?? []) alerts.push(`Topology: ${t}`);
 
   const chips = (items: string[] | undefined, kind: string) =>
@@ -283,7 +287,7 @@ function renderDashboard(d: DashboardData): void {
         ? `<div class="panel-box">
             <div class="panel-row">
               <input id="inp-proj-name" class="inp" type="text" placeholder="Project name (e.g. orders-kafka)" />
-              <label class="chk"><input id="chk-proj-sem" type="checkbox" /> Semantic (Gemma2)</label>
+              <label class="chk"><input id="chk-proj-sem" type="checkbox" ${d.semantic_available ? "checked" : ""} /> Local Gemma search and repository indexing</label>
               <button class="btn btn-primary" id="btn-create-go">Create &amp; Select</button>
               <button class="btn" id="btn-panel-cancel">Cancel</button>
             </div>
@@ -313,7 +317,7 @@ function renderDashboard(d: DashboardData): void {
               <button class="btn btn-primary" id="btn-repo-go">Add &amp; Auto-Scan</button>
               <button class="btn" id="btn-panel-cancel">Cancel</button>
             </div>
-            <div class="muted">Auto-registers the repo, detects language &amp; Kafka/SQL/Mongo/REST watches, and adds a starter entry to topology.json.</div>
+            <div class="muted">Scans for contracts and creates watches. Gemma projects index supported identifiers locally. Observations require review before use as rules.</div>
             ${panelError ? `<div class="err-inline">${esc(panelError)}</div>` : ""}
           </div>`
         : "";
@@ -350,6 +354,7 @@ function renderDashboard(d: DashboardData): void {
 
   const body = `
     ${switcherHtml}
+    ${d.index ? `<div class="muted">Local index · ${Number(d.index.windows)} windows · ${Number(d.index.computed)} newly embedded</div>` : ""}
     <div class="stats">
       <div class="stat"><div class="stat-val">${d.reviewed_rules}</div><div class="stat-lbl">Reviewed Rules</div></div>
       <div class="stat"><div class="stat-val ${obsCount ? "txt-warn" : ""}">${obsCount}</div><div class="stat-lbl">Observed (Needs Test)</div></div>

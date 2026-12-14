@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	_ "embed"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -216,7 +217,7 @@ func registerPluginUIApp(server *mcp.Server, host *pluginHost) {
 	})
 }
 
-func resolvePluginProfile(pluginData string) (string, error) {
+func resolvePluginProfile(pluginData, activePtr string) (string, error) {
 	if env := strings.TrimSpace(os.Getenv("ARTURITO_PROFILE")); env != "" {
 		return env, nil
 	}
@@ -227,13 +228,16 @@ func resolvePluginProfile(pluginData string) (string, error) {
 	if err := os.MkdirAll(absDir, 0700); err != nil {
 		return "", err
 	}
-	activePtr := filepath.Join(absDir, "active-profile.txt")
+
 	if raw, err := os.ReadFile(activePtr); err == nil {
 		if target := strings.TrimSpace(string(raw)); target != "" {
 			if _, err := os.Stat(target); err == nil {
 				return target, nil
 			}
+			return "", fmt.Errorf("selected project unavailable: review %s", activePtr)
 		}
+	} else if !os.IsNotExist(err) {
+		return "", err
 	}
 	defaultProfile := filepath.Join(absDir, "default.profile.json")
 	if _, err := os.Stat(defaultProfile); os.IsNotExist(err) {

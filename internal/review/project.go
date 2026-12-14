@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -24,6 +25,8 @@ var projectEncoder string
 const maxProfileBytes = 65536
 
 type Project struct {
+	extractMu     sync.Mutex
+	extracted     map[string]observation
 	mu            sync.RWMutex
 	profilePath   string
 	profileDir    string
@@ -238,6 +241,9 @@ func (p *Project) maybeReloadProfile() error {
 	if len(p.repos) > 0 && len(cfg.Repos) == 0 {
 		return errors.New("repository binding removed: restart MCP after reviewing this profile")
 	}
+	if (cfg.Model == "none") != p.keywordsOnly || (cfg.Cache && cfg.Model != "none") != (p.cache != "") {
+		return errors.New("profile search configuration changed: reopen the project")
+	}
 	if cfg.Memory != p.memoryID {
 		return errors.New("profile memory scope changed: restart MCP to switch projects")
 	}
@@ -335,6 +341,17 @@ func (p *Project) Read(in SectionInput) (Section, error) {
 		return Section{}, err
 	}
 	out, err := p.notes.Read(in)
+	if errors.Is(err, errUnknownRef) {
+		extra, e := p.observations(context.Background())
+		if e != nil {
+			return Section{}, e
+		}
+		for _, s := range extra {
+			if s.ref == in.Ref {
+				return sectionPage(s, in, 600)
+			}
+		}
+	}
 	if err != nil {
 		return Section{}, err
 	}
@@ -422,7 +439,7 @@ func (p *Project) retrieve(ctx context.Context, in SearchInput, mode retrievalMo
 	var parts []part
 	var exact [][3]int
 	sections := make([][3]string, 0)
-	err := p.notes.walk(func(s part) {
+	visit := func(s part) {
 		if s.body == "" || len(parts) > 4096 {
 			return
 		}
@@ -435,7 +452,8 @@ func (p *Project) retrieve(ctx context.Context, in SearchInput, mode retrievalMo
 		}
 		title := strings.TrimSuffix(filepath.Base(s.source), filepath.Ext(s.source)) + " / " + s.heading
 		sections = append(sections, [3]string{clip(title, 160), s.heading, s.body})
-	})
+	}
+	err := p.notes.walk(visit)
 	if err != nil {
 		return page, Stats{}, err
 	}
@@ -451,6 +469,17 @@ func (p *Project) retrieve(ctx context.Context, in SearchInput, mode retrievalMo
 	}
 	if mode == exactOnly {
 		return page, Stats{}, nil
+	}
+	// An observation must never satisfy exact contract lookup.
+	observed, err := p.observations(ctx)
+	if err != nil {
+		return page, Stats{}, err
+	}
+	for _, s := range observed {
+		visit(s)
+	}
+	if len(parts) > 4096 {
+		return page, Stats{}, errors.New("select a smaller project: maximum 4096 sections")
 	}
 	if mode == keywordsOnly {
 		p.mu.RLock()
@@ -510,6 +539,16 @@ func (p *Project) retrieve(ctx context.Context, in SearchInput, mode retrievalMo
 	}
 	if err := p.CheckSources(); err != nil {
 		return page, Stats{}, err
+	}
+	// A different host can edit an unwatched manifest while Gemma runs.
+	if len(observed) > 0 {
+		current, e := p.observations(ctx)
+		if e != nil {
+			return page, Stats{}, e
+		}
+		if !slices.Equal(current, observed) {
+			return page, Stats{}, errors.New("repository evidence changed while indexing: retry")
+		}
 	}
 	out, err := evidence(in.Query, parts, result.Ranked)
 	return out, result.Stats, err

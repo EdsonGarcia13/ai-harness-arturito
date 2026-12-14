@@ -23,6 +23,7 @@ type AddRepoInput struct {
 }
 
 type AddRepoReport struct {
+	IndexUpdate
 	Repo            string   `json:"repo"`
 	Path            string   `json:"path"`
 	Branch          string   `json:"branch,omitempty"`
@@ -81,7 +82,10 @@ func AddRepo(ctx context.Context, profilePath string, in AddRepoInput) (AddRepoR
 	if err != nil {
 		return AddRepoReport{}, err
 	}
-	for _, existing := range cfg.Repos {
+	for _, existing := range p.repos {
+		if prior, e := os.Stat(existing.Path); e == nil && os.SameFile(info, prior) {
+			return AddRepoReport{}, errors.New("repository path already registered in this project")
+		}
 		if strings.EqualFold(existing.Name, name) {
 			return AddRepoReport{}, fmt.Errorf("repo %q is already registered in this profile", name)
 		}
@@ -97,6 +101,7 @@ func AddRepo(ctx context.Context, profilePath string, in AddRepoInput) (AddRepoR
 	}
 
 	cfg.Repos = append(cfg.Repos, RepoConfig{
+		Extract:     cfg.Model == "gemma2" && cfg.Cache,
 		Name:        name,
 		Path:        absRepo,
 		Branch:      branch,
@@ -227,10 +232,14 @@ func AddRepo(ctx context.Context, profilePath string, in AddRepoInput) (AddRepoR
 	if err := initSingleRepoSyncState(ctx, p.profilePath, cfg.Repos[len(cfg.Repos)-1]); err != nil {
 		return AddRepoReport{}, err
 	}
+	if cfg.Repos[len(cfg.Repos)-1].Extract {
+		rep.IndexUpdate = updateIndex(ctx, p.profilePath)
+	}
 	return rep, nil
 }
 
 type RemoveRepoReport struct {
+	IndexUpdate
 	Repo            string   `json:"repo"`
 	RemovedWatches  []string `json:"removed_watches,omitempty"`
 	TopologyUpdated bool     `json:"topology_updated"`
@@ -256,11 +265,12 @@ func RemoveRepo(profilePath, repoName string) (RemoveRepoReport, error) {
 		return RemoveRepoReport{}, err
 	}
 
-	found := false
+	found, extracted := false, false
 	keptRepos := make([]RepoConfig, 0, len(cfg.Repos))
 	for _, r := range cfg.Repos {
 		if strings.EqualFold(strings.TrimSpace(r.Name), target) {
 			found = true
+			extracted = r.Extract
 			continue
 		}
 		keptRepos = append(keptRepos, r)
@@ -325,6 +335,9 @@ func RemoveRepo(profilePath, repoName string) (RemoveRepoReport, error) {
 		}
 	}
 
+	if extracted {
+		rep.IndexUpdate = updateIndex(context.Background(), p.profilePath)
+	}
 	return rep, nil
 }
 
@@ -430,7 +443,7 @@ func discoverRepoArtifacts(repoRoot string) repoDiscovery {
 		name := d.Name()
 		lowerName := strings.ToLower(name)
 		if d.IsDir() {
-			if strings.HasPrefix(name, ".") || skipWatchDirs[lowerName] {
+			if skipArtifactDirectory(full, name) {
 				return fs.SkipDir
 			}
 			return nil

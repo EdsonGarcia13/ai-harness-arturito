@@ -202,6 +202,8 @@ func (n Notes) Find(in SearchInput) (Hits, error) {
 	return out, nil
 }
 
+var errUnknownRef = errors.New("unknown or stale reference: run find again")
+
 func (n Notes) Read(in SectionInput) (Section, error) {
 	if in.Offset < 0 || len(in.Ref) != 24 {
 		return Section{}, errors.New("use a reference from find and a nonnegative offset")
@@ -215,13 +217,17 @@ func (n Notes) Read(in SectionInput) (Section, error) {
 		return Section{}, err
 	}
 	if match.ref == "" {
-		return Section{}, errors.New("unknown or stale reference: run find again")
+		return Section{}, errUnknownRef
 	}
+	return sectionPage(match, in, pageSize)
+}
+
+func sectionPage(match part, in SectionInput, size int) (Section, error) {
 	chars := []rune(match.body)
 	if in.Offset > len(chars) {
 		return Section{}, errors.New("offset exceeds section length")
 	}
-	end := min(len(chars), in.Offset+pageSize)
+	end := min(len(chars), in.Offset+size)
 	out := Section{Source: match.source, Heading: clip(match.heading, 100), Ref: match.ref, Text: string(chars[in.Offset:end])}
 	if end < len(chars) {
 		out.Next = end

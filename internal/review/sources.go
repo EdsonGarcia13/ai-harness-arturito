@@ -25,6 +25,7 @@ const (
 // RepoConfig registers a local microservice repository checkout for multi-repo
 // workdir validation, portable rule paths, watch roots, and read-only git sync checks.
 type RepoConfig struct {
+	Extract     bool   `json:"extract,omitempty"` // Opt in to file-derived, unreviewed evidence.
 	Name        string `json:"name"`
 	Path        string `json:"path"`
 	Branch      string `json:"branch,omitempty"`

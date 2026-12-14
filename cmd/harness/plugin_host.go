@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/EdsonGarcia13/ai-harness-arturito/internal/review"
 )
@@ -33,6 +34,7 @@ type pluginHost struct {
 	activation string
 	mu         sync.RWMutex
 	dataDir    string
+	activePath string
 	current    *review.Project
 	onSwitch   func()
 }
@@ -45,7 +47,21 @@ func openPluginHost(pluginData string) (*pluginHost, error) {
 	if err := os.MkdirAll(absDir, 0700); err != nil {
 		return nil, err
 	}
-	profilePath, err := resolvePluginProfile(absDir)
+	host := strings.TrimSpace(os.Getenv("ARTURITO_HOST"))
+	pointer := "active-profile.txt"
+	if host != "" {
+		if !pluginProjectNamePattern.MatchString(host) {
+			return nil, errors.New("invalid ARTURITO_HOST")
+		}
+		pointer = "active-profile-" + host + ".txt"
+	}
+	h := &pluginHost{dataDir: absDir, activePath: filepath.Join(absDir, pointer), activation: rand.Text()}
+	lock, err := h.lockLibrary(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Close()
+	profilePath, err := resolvePluginProfile(absDir, h.activePtrPath())
 	if err != nil {
 		return nil, err
 	}
@@ -53,8 +69,11 @@ func openPluginHost(pluginData string) (*pluginHost, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := &pluginHost{dataDir: absDir, current: p, activation: rand.Text()}
-	h.ensureRegistered(p.ProjectName(), p.ProfilePath())
+	h.current = p
+	if err := h.ensureRegistered(p.ProjectName(), p.ProfilePath()); err != nil {
+		p.Close()
+		return nil, err
+	}
 	return h, nil
 }
 
@@ -82,17 +101,44 @@ func (h *pluginHost) registryPath() string {
 }
 
 func (h *pluginHost) activePtrPath() string {
-	return filepath.Join(h.dataDir, "active-profile.txt")
+	return h.activePath
 }
 
-func (h *pluginHost) loadRegistry() pluginRegistry {
+// Serialize registration and read/modify/write dashboard edits across hosts.
+// SQLite separately serializes vector updates.
+func (h *pluginHost) lockLibrary(ctx context.Context) (*os.File, error) {
+	f, err := os.OpenFile(filepath.Join(h.dataDir, ".library.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for tryLibraryLock(f) != nil {
+		if time.Now().After(deadline) {
+			f.Close()
+			return nil, errors.New("project library busy: refresh and retry")
+		}
+		select {
+		case <-ctx.Done():
+			f.Close()
+			return nil, ctx.Err()
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+	return f, nil
+}
+
+func (h *pluginHost) loadRegistry() (pluginRegistry, error) {
 	reg := pluginRegistry{Profiles: map[string]string{}}
 	raw, err := os.ReadFile(h.registryPath())
 	if err == nil {
-		_ = json.Unmarshal(raw, &reg)
+		if err := json.Unmarshal(raw, &reg); err != nil {
+			return reg, errors.New("invalid project registry: restore registry.json before editing")
+		}
 		if reg.Profiles == nil {
 			reg.Profiles = map[string]string{}
 		}
+	} else if !os.IsNotExist(err) {
+		return reg, err
 	}
 	// Discover default profile and any projects under <dataDir>/projects/<name>/<name>.profile.json
 	defPath := filepath.Join(h.dataDir, "default.profile.json")
@@ -115,7 +161,7 @@ func (h *pluginHost) loadRegistry() pluginRegistry {
 			}
 		}
 	}
-	return reg
+	return reg, nil
 }
 
 func (h *pluginHost) saveRegistry(reg pluginRegistry) error {
@@ -124,27 +170,55 @@ func (h *pluginHost) saveRegistry(reg pluginRegistry) error {
 		return err
 	}
 	b = append(b, '\n')
-	return os.WriteFile(h.registryPath(), b, 0600)
+	return replaceLibraryFile(h.registryPath(), b)
 }
 
-func (h *pluginHost) ensureRegistered(name, profilePath string) {
-	if strings.TrimSpace(name) == "" || strings.TrimSpace(profilePath) == "" {
-		return
+func replaceLibraryFile(target string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(target), ".arturito-*")
+	if err != nil {
+		return err
 	}
-	reg := h.loadRegistry()
-	if reg.Profiles[name] != profilePath {
-		reg.Profiles[name] = profilePath
-		_ = h.saveRegistry(reg)
+	defer os.Remove(f.Name())
+	_, err = f.Write(data)
+	closeErr := f.Close()
+	if err != nil {
+		return err
 	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), target)
 }
 
-func (h *pluginHost) listProjects() []review.ProjectEntry {
+func (h *pluginHost) ensureRegistered(name, profilePath string) error {
+	reg, err := h.loadRegistry()
+	if err != nil {
+		return err
+	}
+	for _, existing := range reg.Profiles {
+		if sameProfile(existing, profilePath) {
+			return nil
+		}
+	}
+	if _, exists := reg.Profiles[name]; exists {
+		return errors.New("project name already registered to another profile")
+	}
+	reg.Profiles[name] = profilePath
+	return h.saveRegistry(reg)
+}
+
+func sameProfile(a, b string) bool {
+	x, e := os.Stat(a)
+	y, f := os.Stat(b)
+	return e == nil && f == nil && os.SameFile(x, y)
+}
+
+func (h *pluginHost) listProjects(reg pluginRegistry) []review.ProjectEntry {
 	cur := h.Current()
 	curPath := ""
 	if cur != nil {
 		curPath = cur.ProfilePath()
 	}
-	reg := h.loadRegistry()
 	names := make([]string, 0, len(reg.Profiles))
 	for n := range reg.Profiles {
 		names = append(names, n)
@@ -156,7 +230,7 @@ func (h *pluginHost) listProjects() []review.ProjectEntry {
 		if _, err := os.Stat(prof); err != nil {
 			continue
 		}
-		active := strings.EqualFold(filepath.Clean(prof), filepath.Clean(curPath))
+		active := sameProfile(prof, curPath)
 		model := ""
 		if active && cur != nil {
 			model = cur.ModelName()
@@ -195,7 +269,11 @@ func (h *pluginHost) dashboardLocked(ctx context.Context) (review.DashboardSnaps
 	}
 	snap.EditRevision = revision
 	snap.CanSwitch = true
-	snap.Projects = h.listProjects()
+	reg, err := h.loadRegistry()
+	if err != nil {
+		return review.DashboardSnapshot{}, err
+	}
+	snap.Projects = h.listProjects(reg)
 	return snap, nil
 }
 
@@ -214,7 +292,10 @@ func (h *pluginHost) switchProjectLocked(ctx context.Context, in switchProjectIn
 	if name == "" {
 		return review.DashboardSnapshot{}, errors.New("project name is required")
 	}
-	reg := h.loadRegistry()
+	reg, err := h.loadRegistry()
+	if err != nil {
+		return review.DashboardSnapshot{}, err
+	}
 	target, ok := reg.Profiles[name]
 	if !ok {
 		return review.DashboardSnapshot{}, fmt.Errorf("unknown project %q", name)
@@ -223,8 +304,11 @@ func (h *pluginHost) switchProjectLocked(ctx context.Context, in switchProjectIn
 	if err != nil {
 		return review.DashboardSnapshot{}, err
 	}
+	if err := replaceLibraryFile(h.activePtrPath(), []byte(next.ProfilePath()+"\n")); err != nil {
+		next.Close()
+		return review.DashboardSnapshot{}, err
+	}
 	h.activateLocked(next)
-	_ = os.WriteFile(h.activePtrPath(), []byte(next.ProfilePath()+"\n"), 0600)
 	return h.dashboardLocked(ctx)
 }
 
@@ -236,11 +320,19 @@ type createProjectInput struct {
 func (h *pluginHost) CreateProject(ctx context.Context, in createProjectInput) (review.DashboardSnapshot, error) {
 	h.editMu.Lock()
 	defer h.editMu.Unlock()
+	lock, err := h.lockLibrary(ctx)
+	if err != nil {
+		return review.DashboardSnapshot{}, err
+	}
+	defer lock.Close()
 	name := strings.ToLower(strings.TrimSpace(in.Name))
 	if !pluginProjectNamePattern.MatchString(name) {
 		return review.DashboardSnapshot{}, errors.New("use lowercase letters, numbers, hyphens or underscores (e.g. orders-kafka)")
 	}
-	reg := h.loadRegistry()
+	reg, err := h.loadRegistry()
+	if err != nil {
+		return review.DashboardSnapshot{}, err
+	}
 	if _, exists := reg.Profiles[name]; exists {
 		return review.DashboardSnapshot{}, fmt.Errorf("project %q already exists", name)
 	}
@@ -264,6 +356,11 @@ type linkProfileInput struct {
 func (h *pluginHost) LinkProfile(ctx context.Context, in linkProfileInput) (review.DashboardSnapshot, error) {
 	h.editMu.Lock()
 	defer h.editMu.Unlock()
+	lock, err := h.lockLibrary(ctx)
+	if err != nil {
+		return review.DashboardSnapshot{}, err
+	}
+	defer lock.Close()
 	profPath := strings.TrimSpace(in.Profile)
 	if profPath == "" {
 		return review.DashboardSnapshot{}, errors.New("profile path is required")
@@ -284,14 +381,31 @@ func (h *pluginHost) LinkProfile(ctx context.Context, in linkProfileInput) (revi
 		_ = p.Close()
 		return review.DashboardSnapshot{}, errors.New("invalid project name: use lowercase letters, numbers, hyphens or underscores")
 	}
-	reg := h.loadRegistry()
+	reg, err := h.loadRegistry()
+	if err != nil {
+		p.Close()
+		return review.DashboardSnapshot{}, err
+	}
+	if existing, exists := reg.Profiles[name]; exists && !sameProfile(existing, p.ProfilePath()) {
+		p.Close()
+		return review.DashboardSnapshot{}, errors.New("project name already registered to another profile")
+	}
+	for n, path := range reg.Profiles {
+		if sameProfile(path, p.ProfilePath()) {
+			p.Close()
+			return h.switchProjectLocked(ctx, switchProjectInput{Name: n})
+		}
+	}
 	reg.Profiles[name] = p.ProfilePath()
 	if err := h.saveRegistry(reg); err != nil {
 		_ = p.Close()
 		return review.DashboardSnapshot{}, err
 	}
+	if err := replaceLibraryFile(h.activePtrPath(), []byte(p.ProfilePath()+"\n")); err != nil {
+		p.Close()
+		return review.DashboardSnapshot{}, err
+	}
 	h.activateLocked(p)
-	_ = os.WriteFile(h.activePtrPath(), []byte(p.ProfilePath()+"\n"), 0600)
 	return h.dashboardLocked(ctx)
 }
 
@@ -357,21 +471,29 @@ func (h *pluginHost) reopenCurrent() error {
 func (h *pluginHost) AddRepo(ctx context.Context, in addRepoUIInput) (review.DashboardSnapshot, error) {
 	h.editMu.Lock()
 	defer h.editMu.Unlock()
+	lock, err := h.lockLibrary(ctx)
+	if err != nil {
+		return review.DashboardSnapshot{}, err
+	}
+	defer lock.Close()
 	cur, err := h.editTargetLocked(in.EditRevision)
 	if err != nil {
 		return review.DashboardSnapshot{}, err
 	}
-	if _, err := review.AddRepo(ctx, cur.ProfilePath(), review.AddRepoInput{
+	report, err := review.AddRepo(ctx, cur.ProfilePath(), review.AddRepoInput{
 		Path:   in.Path,
 		Name:   in.Name,
 		Branch: in.Branch,
-	}); err != nil {
+	})
+	if err != nil {
 		return review.DashboardSnapshot{}, err
 	}
 	if err := h.reopenCurrent(); err != nil {
 		return review.DashboardSnapshot{}, err
 	}
-	return h.dashboardLocked(ctx)
+	snap, err := h.dashboardLocked(ctx)
+	snap.IndexUpdate = report.IndexUpdate
+	return snap, err
 }
 
 type removeRepoUIInput struct {
@@ -382,15 +504,23 @@ type removeRepoUIInput struct {
 func (h *pluginHost) RemoveRepo(ctx context.Context, in removeRepoUIInput) (review.DashboardSnapshot, error) {
 	h.editMu.Lock()
 	defer h.editMu.Unlock()
+	lock, err := h.lockLibrary(ctx)
+	if err != nil {
+		return review.DashboardSnapshot{}, err
+	}
+	defer lock.Close()
 	cur, err := h.editTargetLocked(in.EditRevision)
 	if err != nil {
 		return review.DashboardSnapshot{}, err
 	}
-	if _, err := review.RemoveRepo(cur.ProfilePath(), in.Name); err != nil {
+	report, err := review.RemoveRepo(cur.ProfilePath(), in.Name)
+	if err != nil {
 		return review.DashboardSnapshot{}, err
 	}
 	if err := h.reopenCurrent(); err != nil {
 		return review.DashboardSnapshot{}, err
 	}
-	return h.dashboardLocked(ctx)
+	snap, err := h.dashboardLocked(ctx)
+	snap.IndexUpdate = report.IndexUpdate
+	return snap, err
 }

@@ -379,6 +379,7 @@ type CheckDiff struct {
 }
 
 type SyncReport struct {
+	IndexUpdate
 	Accepted      bool                     `json:"accepted"`
 	Fetched       bool                     `json:"fetched"`
 	Repos         map[string]RepoSyncState `json:"repos,omitempty"`
@@ -492,6 +493,12 @@ func SyncProject(ctx context.Context, profilePath string, opts SyncOptions) (Syn
 		if len(nextSync.Repos) > 0 {
 			if err := writeJSONFile(syncStatePath(p.profilePath), nextSync); err != nil {
 				return SyncReport{}, err
+			}
+		}
+		for _, r := range cfg.Repos {
+			if r.Extract {
+				report.IndexUpdate = updateIndex(ctx, p.profilePath)
+				break
 			}
 		}
 	}

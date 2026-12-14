@@ -17,6 +17,8 @@ type ProjectEntry struct {
 // DashboardSnapshot supplies a compact, read-only health and topology overview
 // for the Arturito MCP App dashboard (inline, side pane, and sidebar views).
 type DashboardSnapshot struct {
+	IndexUpdate
+	SemanticAvailable bool           `json:"semantic_available,omitempty"`
 	Kind              string         `json:"kind"`
 	ProjectName       string         `json:"project_name,omitempty"`
 	Profile           string         `json:"profile"`
@@ -69,6 +71,7 @@ func (p *Project) Dashboard(ctx context.Context) (DashboardSnapshot, error) {
 		return DashboardSnapshot{}, err
 	}
 	snap := DashboardSnapshot{
+		SemanticAvailable: ModelConfigured(),
 		Kind:              "dashboard",
 		ProjectName:       p.ProjectName(),
 		Profile:           p.profilePath,

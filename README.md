@@ -180,6 +180,19 @@ Or install globally into `$GOPATH/bin`:
 go install github.com/EdsonGarcia13/ai-harness-arturito/cmd/harness@latest
 ```
 
+### Share a project between local hosts
+
+Point both MCP configurations at the same private, local directory with `harness mcp --plugin-data <library>`. Set `ARTURITO_HOST` to `codex` in one and `antigravity` in the other. Leave `ARTURITO_PROFILE` unset for the project switcher. Both hosts need the same Python runtime and verified model. Keep the library outside checkouts and synced vaults. Only share it across hosts authorized for the same work.
+
+Create a project once, then select it in the other dashboard. Use **Link Profile** for an existing project. Each host remembers its own selection. Shared profiles use the same vault, approved memory and per-project SQLite cache. Refresh old dashboard cards before editing. Keep different clients in different projects.
+
+**Add Repo** in a cached Gemma project enables `"extract": true` on that registration. Existing registrations remain unchanged until you add that field to the desired repo entry. Core projects retain the original workflow. The dashboard preselects semantic search when local model paths are configured.
+
+- Discovery extracts selected names from npm, Maven, Gradle and Go manifests, Compose services, OpenAPI paths, AsyncAPI channels, Kafka hints, Avro records and fields, Protobuf declarations, Prisma models and SQL migrations. This is a bounded heuristic scan. It skips hidden and build directories, nested Git checkouts, links and files over 256 KiB. Simple YAML mappings are supported. Complex syntax and computed values can be missed.
+- Search returns virtual `repo://` observations with revision references. Check the original file before use. Observations never become exact contract matches, approved rules or generated Markdown. No build scripts run.
+- Add, remove, `sync --accept`, `index` and semantic searches update the cache. Changes to watched contracts block reuse until reviewed. Verify changes before accepting them. Unchanged windows reuse vectors and successful indexing evicts removed windows. The index report shows new computations and total windows. On a warning, resolve the cause and retry `index` without repeating the edit.
+- No background watcher runs. Lookups rescan candidate files for changes. Limits include 100,000 files visited, 4,096 candidate artifacts, 32 MiB of candidate data and 4,096 total model windows per project. Use smaller roots for large monorepos.
+
 ### 2. Full Install (Adds Local Semantic Search with EmbeddingGemma 2)
 
 After the Core Install, run the **one-command setup script** to install the pinned Python packages (`numpy`, `onnxruntime`, `tokenizers`), download and SHA-256-verify the 3 EmbeddingGemma 2 ONNX files, and check Python's built-in `sqlite3`:
@@ -201,7 +214,7 @@ Then initialize your project with `--semantic` (sets `"model": "gemma2"` and `"c
 ```
 
 > [!TIP]
-> Even in **Full Install** mode (`"model": "gemma2"`), fast lookups (`route`, `recall`, `impact`, `--exact`, `--keywords`) skip the embedding model and run in pure Go in milliseconds — EmbeddingGemma 2 only activates for conceptual semantic discovery.
+> Even in **Full Install** mode (`"model": "gemma2"`), fast lookups (`route`, `recall`, `impact`, `--exact`, `--keywords`) skip the embedding model and run in pure Go in milliseconds — EmbeddingGemma 2 runs for semantic discovery and local indexing.
 
 <details>
 <summary><strong>Optional: Using Obsidian with your project vault (no plugin needed)</strong></summary>
