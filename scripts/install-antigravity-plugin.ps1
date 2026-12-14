@@ -92,12 +92,8 @@ Copy-Item (Join-Path $repoRoot "plugins\antigravity\arturito\plugin.json") (Join
 Copy-Item (Join-Path $repoRoot "plugins\antigravity\arturito\README.md") (Join-Path $PluginRoot "README.md") -Force
 Copy-Item (Join-Path $repoRoot "docs\assets\arturito-mascot.jpg") (Join-Path $assetsDir "logo.jpg") -Force
 
-foreach ($skill in @("arturito", "code-review", "sync-to-kafka", "legacy-characterize", "lang-migration")) {
-    $src = Join-Path $repoRoot ".agents\skills\$skill"
-    $dst = Join-Path $skillsDir $skill
-    if (Test-Path $dst) { Remove-Item -Recurse -Force $dst }
-    Copy-Item $src $dst -Recurse -Force
-}
+& $GoExe run (Join-Path $repoRoot "cmd/installskills/main.go") (Join-Path $repoRoot ".agents/skills") $skillsDir
+if ($LASTEXITCODE -ne 0) { throw "skill installation failed" }
 
 $exePath = (Resolve-Path (Join-Path $binDir "harness.exe")).Path
 $serverEntry = [ordered]@{

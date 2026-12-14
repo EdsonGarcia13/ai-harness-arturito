@@ -39,10 +39,7 @@ mkdir -p "$INSTALL_ROOT/bin" "$CLAUDE_SKILLS"
 echo "[Arturito] Building harness into $INSTALL_ROOT/bin/harness ..."
 (cd "$REPO_ROOT" && go build -o "$INSTALL_ROOT/bin/harness" ./cmd/harness)
 
-for skill in arturito code-review sync-to-kafka legacy-characterize lang-migration; do
-  rm -rf "$CLAUDE_SKILLS/$skill"
-  cp -R "$REPO_ROOT/.agents/skills/$skill" "$CLAUDE_SKILLS/$skill"
-done
+go run "$REPO_ROOT/cmd/installskills/main.go" "$REPO_ROOT/.agents/skills" "$CLAUDE_SKILLS"
 
 MCP_ARGS=(mcp add --scope user arturito)
 if [[ -n "${ARTURITO_PYTHON:-}" && -n "${ARTURITO_MODEL_DIR:-}" ]]; then
@@ -60,7 +57,7 @@ if [[ "$REGISTER_MCP" -eq 1 ]]; then
 fi
 
 echo ""
-echo "Bzz-click! Installed Arturito binary + 5 bilingual skills into $CLAUDE_SKILLS"
+echo "Bzz-click! Installed Arturito binary. Checked bundled skills in $CLAUDE_SKILLS"
 if [[ "$REGISTER_MCP" -eq 0 ]]; then
   echo "Register the MCP server in Claude Code (toggle or inspect anytime with /mcp):"
   printf '  claude'

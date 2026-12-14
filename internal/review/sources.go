@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -183,7 +184,16 @@ func (p *Project) prepareWatches(dir string) error {
 			}
 			w.resolvedRoot = filepath.Clean(root)
 		}
-		for _, pat := range w.Patterns {
+		// Older repo-add watches used lowercase schema globs. Expand only
+		// those defaults in memory. Keep the original manifest until review.
+		generated := w.Repo != "" && w.Dir == "" && w.Name == w.Repo+"-contracts" && slices.Equal(w.Exclude, defaultWatchExcludes())
+		for j, pat := range w.Patterns {
+			if generated {
+				switch pat {
+				case "**/*.avsc", "**/*.proto", "**/*.prisma", "**/*asyncapi*", "**/*openapi*", "**/*swagger*", "**/*changelog*", "**/*.sql":
+					w.Patterns[j] = schemaGlob(pat)
+				}
+			}
 			if strings.TrimSpace(pat) == "" {
 				return fmt.Errorf("watch %q contains an empty pattern", w.Name)
 			}

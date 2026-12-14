@@ -39,19 +39,15 @@ try {
     Pop-Location
 }
 
-foreach ($skill in @("arturito", "code-review", "sync-to-kafka", "legacy-characterize", "lang-migration")) {
-    $src = Join-Path $repoRoot ".agents\skills\$skill"
-    $dst = Join-Path $codexSkills $skill
-    if (Test-Path $dst) { Remove-Item -Recurse -Force $dst }
-    Copy-Item $src $dst -Recurse -Force
-}
+& $GoExe run (Join-Path $repoRoot "cmd/installskills/main.go") (Join-Path $repoRoot ".agents/skills") $codexSkills
+if ($LASTEXITCODE -ne 0) { throw "skill installation failed" }
 
 $profileDisplay = if ($Profile) { (Resolve-Path $Profile).Path } else { "C:\path\to\my-project.profile.json" }
 $escapedBin = $binPath.Replace("\", "\\")
 $escapedProf = $profileDisplay.Replace("\", "\\")
 
 Write-Host ""
-Write-Host "Bzz-click! Installed Arturito binary + 5 bilingual skills into $codexSkills" -ForegroundColor Green
+Write-Host "Bzz-click! Installed Arturito binary. Checked bundled skills in $codexSkills" -ForegroundColor Green
 Write-Host "Add this block to ~/.codex/config.toml when you want MCP enabled (or comment it out to pause):"
 Write-Host ""
 Write-Host "[mcp_servers.arturito]"

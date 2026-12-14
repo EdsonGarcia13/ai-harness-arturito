@@ -299,7 +299,11 @@ func TestPluginDataMCPAppUI(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(sampleRepo, "consumer.go"), []byte(`package orders; var _ = Subscribe("orders.events.v1")`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	repoRes, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "arturito_app_add_repo", Arguments: addRepoUIInput{Path: sampleRepo}})
+	var before, after review.DashboardSnapshot
+	if err := json.Unmarshal(cb, &before); err != nil || before.EditRevision == "" {
+		t.Fatal("missing initial edit revision", err)
+	}
+	repoRes, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "arturito_app_add_repo", Arguments: addRepoUIInput{Path: sampleRepo, EditRevision: before.EditRevision}})
 	if err != nil || repoRes.IsError {
 		t.Fatal("arturito_app_add_repo failed:", repoRes, err)
 	}
@@ -307,8 +311,15 @@ func TestPluginDataMCPAppUI(t *testing.T) {
 	if !strings.Contains(string(rb), `"orders-svc"`) || !strings.Contains(string(rb), `"orders.events.v1"`) {
 		t.Fatal("expected auto-discovered repo and Kafka topic in dashboard:", string(rb))
 	}
+	if err := json.Unmarshal(rb, &after); err != nil || after.EditRevision == "" || after.EditRevision == before.EditRevision {
+		t.Fatal("edit revision was not renewed", err)
+	}
+	stale, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "arturito_app_remove_repo", Arguments: removeRepoUIInput{Name: "orders-svc", EditRevision: before.EditRevision}})
+	if err != nil || !stale.IsError {
+		t.Fatal("stale dashboard edit must fail", stale, err)
+	}
 	// Remove the repo via app-only RemoveRepo tool and verify it disappears cleanly.
-	remRes, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "arturito_app_remove_repo", Arguments: removeRepoUIInput{Name: "orders-svc"}})
+	remRes, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "arturito_app_remove_repo", Arguments: removeRepoUIInput{Name: "orders-svc", EditRevision: after.EditRevision}})
 	if err != nil || remRes.IsError {
 		eb, _ := json.Marshal(remRes)
 		t.Fatal("arturito_app_remove_repo failed:", string(eb), err)

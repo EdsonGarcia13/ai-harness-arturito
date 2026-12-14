@@ -354,11 +354,6 @@ func TestGraphRulesVaultBridgeAndTopologyRouting(t *testing.T) {
 		t.Fatalf("expected no topology targets before profile update, got %+v err=%v", before, err)
 	}
 	put(t, p2Path, `{"vault":"vault","model":"none","memory":"`+scope+`","topology":"topology.json","repos":[{"name":"mono","path":"repo"}]}`)
-	// Advance mtime explicitly so fast filesystems observe the change immediately.
-	future := p2.profileModTime.Add(2e9)
-	if err := os.Chtimes(p2Path, future, future); err != nil {
-		t.Fatal(err)
-	}
 	after, err := p2.Route(RouteInput{Task: "Refactor checkout-api"})
 	if err != nil || len(after.TopologyTargets) != 1 || after.TopologyTargets[0] != "checkout-api" {
 		t.Fatalf("expected Route() to hot-reload newly configured topology, got %+v err=%v", after, err)

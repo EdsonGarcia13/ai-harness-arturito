@@ -2,6 +2,7 @@ package review
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -127,11 +128,14 @@ func AddRepo(ctx context.Context, profilePath string, in AddRepoInput) (AddRepoR
 				Name:         watchName,
 				Repo:         name,
 				Patterns:     disc.watchPatterns,
-				Exclude:      []string{"**/*_test.go", "**/*.test.*", "**/*.spec.*"},
+				Exclude:      defaultWatchExcludes(),
 				resolvedRoot: absRepo,
 			}
 			diff := scanWatch(w)
-			if diff.Error == "" && diff.FileCount > 0 {
+			if diff.Error != "" {
+				return AddRepoReport{}, fmt.Errorf("cannot baseline watch %q: %s", watchName, diff.Error)
+			}
+			if diff.FileCount > 0 {
 				w.ManifestSHA256 = diff.Actual
 				w.Files = diff.scannedFile
 				w.resolvedRoot = ""
@@ -145,7 +149,24 @@ func AddRepo(ctx context.Context, profilePath string, in AddRepoInput) (AddRepoR
 		}
 	}
 
-	if err := writeJSONFile(p.profilePath, cfg); err != nil {
+	// Validate exactly what the next process would load before touching any file.
+	// prepareChecks mutates paths, so validate a separate decoded copy.
+	raw, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return AddRepoReport{}, err
+	}
+	raw = append(raw, '\n')
+	if len(raw) > maxProfileBytes {
+		return AddRepoReport{}, fmt.Errorf("profile would exceed %d bytes", maxProfileBytes)
+	}
+	candidate, err := decodeProfile(raw)
+	if err != nil {
+		return AddRepoReport{}, err
+	}
+	if err := new(Project).applyDynamicConfig(p.profileDir, p.vaultPath, candidate); err != nil {
+		return AddRepoReport{}, err
+	}
+	if err := os.WriteFile(p.profilePath, raw, 0600); err != nil {
 		return AddRepoReport{}, err
 	}
 
@@ -159,7 +180,14 @@ func AddRepo(ctx context.Context, profilePath string, in AddRepoInput) (AddRepoR
 					delete(top.Services, "example-service")
 				}
 			}
-			if _, exists := top.Services[name]; !exists {
+			if existing, exists := top.Services[name]; exists && existing.Repo == "" {
+				existing.Repo = name
+				top.Services[name] = existing
+				if err := writeJSONFile(p.topologyPath, top); err != nil {
+					return AddRepoReport{}, err
+				}
+				rep.TopologyAdded = true
+			} else if !exists {
 				spec := ServiceSpec{
 					Owner:          "TBD",
 					Repo:           name,
@@ -278,24 +306,15 @@ func RemoveRepo(profilePath, repoName string) (RemoveRepoReport, error) {
 	// Clean up references to the removed repo in topology.json without breaking topology validity.
 	if p.TopologyEnabled() {
 		if top, err := p.loadTopology(); err == nil {
-			referenced := map[string]bool{}
-			for _, s := range top.Services {
-				for _, e := range s.SyncCalls {
-					referenced[e.Target] = true
-				}
-			}
+			// Unregistering a checkout only detaches the binding. Keep all
+			// service metadata, including Kafka producers and consumers.
 			changed := false
 			for svcName, spec := range top.Services {
-				if !strings.EqualFold(strings.TrimSpace(spec.Repo), target) {
-					continue
-				}
-				if len(top.Services) > 1 && !referenced[svcName] {
-					delete(top.Services, svcName)
-				} else {
+				if strings.EqualFold(strings.TrimSpace(spec.Repo), target) {
 					spec.Repo = ""
 					top.Services[svcName] = spec
+					changed = true
 				}
-				changed = true
 			}
 			if changed {
 				if err := writeJSONFile(p.topologyPath, top); err != nil {
@@ -373,6 +392,24 @@ type repoDiscovery struct {
 	schemas       []string
 	topics        []string
 	eventNames    []string
+}
+
+func defaultWatchExcludes() []string {
+	return []string{"**/*_test.go", "**/*.test.*", "**/*.spec.*"}
+}
+
+// Only generated filename patterns ignore case. Preserve path spelling in
+// manifests and leave operator-provided patterns and directories untouched.
+func schemaGlob(pattern string) string {
+	var b strings.Builder
+	for _, c := range pattern {
+		if c >= 'a' && c <= 'z' {
+			fmt.Fprintf(&b, "[%c%c]", c, c-'a'+'A')
+		} else {
+			b.WriteRune(c)
+		}
+	}
+	return b.String()
 }
 
 func discoverRepoArtifacts(repoRoot string) repoDiscovery {
@@ -463,36 +500,36 @@ func discoverRepoArtifacts(repoRoot string) repoDiscovery {
 		isSchema := false
 		switch ext {
 		case ".avsc":
-			patternSet["**/*.avsc"] = true
+			patternSet[schemaGlob("**/*.avsc")] = true
 			isSchema = true
 		case ".proto":
-			patternSet["**/*.proto"] = true
+			patternSet[schemaGlob("**/*.proto")] = true
 			isSchema = true
 		case ".prisma":
-			patternSet["**/*.prisma"] = true
+			patternSet[schemaGlob("**/*.prisma")] = true
 			isSchema = true
 		}
 		if strings.Contains(lowerName, "asyncapi") && (ext == ".yaml" || ext == ".yml" || ext == ".json") {
-			patternSet["**/*asyncapi*"] = true
+			patternSet[schemaGlob("**/*asyncapi*")] = true
 			isSchema = true
 		}
 		if (strings.Contains(lowerName, "openapi") || strings.Contains(lowerName, "swagger")) && (ext == ".yaml" || ext == ".yml" || ext == ".json") {
-			patternSet["**/*openapi*"] = true
+			patternSet[schemaGlob("**/*openapi*")] = true
 			if strings.Contains(lowerName, "swagger") {
-				patternSet["**/*swagger*"] = true
+				patternSet[schemaGlob("**/*swagger*")] = true
 			}
 			isSchema = true
 		}
 		// Liquibase changelogs (SQL & MongoDB) and Flyway / SQL / NoSQL database migrations.
 		if strings.Contains(lowerName, "changelog") && (ext == ".xml" || ext == ".yaml" || ext == ".yml" || ext == ".json" || ext == ".sql") {
-			patternSet["**/*changelog*"] = true
+			patternSet[schemaGlob("**/*changelog*")] = true
 			langCounts["liquibase"] += 5
 			isSchema = true
 		}
 		if ext == ".sql" && (strings.Contains("/"+lowerRel, "/migrations/") || strings.Contains("/"+lowerRel, "/migration/") ||
 			strings.Contains("/"+lowerRel, "/liquibase/") || strings.Contains("/"+lowerRel, "/flyway/") ||
 			strings.Contains("/"+lowerRel, "/db/") || strings.Contains("/"+lowerRel, "/ddl/") || strings.Contains("/"+lowerRel, "/sql/")) {
-			patternSet["**/*.sql"] = true
+			patternSet[schemaGlob("**/*.sql")] = true
 			isSchema = true
 		}
 		if (ext == ".js" || ext == ".ts" || ext == ".json" || ext == ".xml" || ext == ".yaml" || ext == ".yml") &&

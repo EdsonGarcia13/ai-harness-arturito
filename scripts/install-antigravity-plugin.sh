@@ -45,10 +45,7 @@ cp "$REPO_ROOT/plugins/antigravity/arturito/plugin.json" "$PLUGIN_ROOT/plugin.js
 cp "$REPO_ROOT/plugins/antigravity/arturito/README.md" "$PLUGIN_ROOT/README.md"
 cp "$REPO_ROOT/docs/assets/arturito-mascot.jpg" "$PLUGIN_ROOT/assets/logo.jpg"
 
-for skill in arturito code-review sync-to-kafka legacy-characterize lang-migration; do
-  rm -rf "$PLUGIN_ROOT/skills/$skill"
-  cp -R "$REPO_ROOT/.agents/skills/$skill" "$PLUGIN_ROOT/skills/$skill"
-done
+go run "$REPO_ROOT/cmd/installskills/main.go" "$REPO_ROOT/.agents/skills" "$PLUGIN_ROOT/skills"
 
 ABS_PLUGIN_ROOT="$(cd "$PLUGIN_ROOT" && pwd)"
 ENV_ENTRIES=()

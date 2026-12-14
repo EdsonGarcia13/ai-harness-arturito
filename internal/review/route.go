@@ -124,9 +124,17 @@ func versionOf(ws map[string]bool) string {
 	return found
 }
 
+// Unversioned topology constraints apply across versions.
+func compatibleRuleVersion(target, rule string) bool {
+	return rule != "multiple" && (rule == "" || target == "" || target == rule)
+}
+
 var normalizeVersion = regexp.MustCompile(`(?i)\b(?:version|versión|v)\s+([0-9]+)\b`)
 var compoundVersion = regexp.MustCompile(`(?i)\bv[0-9]+(?:\.[0-9]|[-_][a-z0-9]|[a-z])`)
-var surfaceTask = regexp.MustCompile(`\b(typo|typos|spelling|whitespace|indentation|ortografia|errata|sangria)\b`)
+
+// Only unambiguous single-target copy edits can skip reviewed evidence.
+// Mixed requests must reach rule matching, even with an unfamiliar verb.
+var editorialOnly = regexp.MustCompile(`^(?:(?:fix|correct|corrige|arregla)\s+)?(?:(?:a|the|un|una|la)\s+)?(?:typos?|spelling|whitespace|indentation|ortografia|errata|sangria)(?:\s+(?:in|of|de|en)\s+[\pL\pN_./-]+)?[.!]?$`)
 var genericTask = regexp.MustCompile(`^(what is|what are|que es|que son|explica en general|explain in general)\s`)
 var dottedKey = regexp.MustCompile(`[a-z][a-z0-9_-]*(?:\.[a-z0-9_-]+)+`)
 
@@ -152,18 +160,7 @@ func (p *Project) Route(in RouteInput) (RouteResult, error) {
 
 	normalized := normalizeVersion.ReplaceAllString(text, "v$1")
 	ws := routeWords(normalized, extraAliases)
-	// Finding 4 fix: only skip as editorial when no behavioral change verb or
-	// business-constraint modification accompanies the typo/formatting request.
-	if surfaceTask.MatchString(lower) && !hasWord(ws,
-		"behavior", "logic", "comportamiento", "logica", "policy", "rule",
-		"implement", "implementa", "migration", "change", "cambia", "cambiar",
-		"modify", "modifica", "modificar", "update", "actualiza", "actualizar",
-		"add", "agrega", "remove", "elimina", "refactor", "refactoriza",
-		"replace", "reemplaza", "contract", "schema",
-		"increase", "decrease", "reduce", "raise", "lower", "aumenta", "disminuye", "ajusta",
-	) {
-		return RouteResult{Mode: "skip", Reason: "editorial"}, nil
-	}
+	editorial := editorialOnly.MatchString(lower)
 	topTargets, topRuleKeys := p.matchTopologyTargets(text)
 	isGeneric := genericTask.MatchString(strings.TrimLeft(lower, "¿ ")) &&
 		len(topTargets) == 0 &&
@@ -192,7 +189,9 @@ func (p *Project) Route(in RouteInput) (RouteResult, error) {
 	}
 	project := !isGeneric && (len(topTargets) > 0 || ver != "" || hasWord(ws, "rule", "contract", "schema", "outbox", "kafka", "topic", "producer", "consumer", "partition", "ordering", "business", "legacy", "migration", "dependency", "impact", "repository", "event", "message", "queue", "rfc", "service", "adr", "policy", "arturito", "architecture", "project", "payments", "orders", "refund", "stock", "retry", "replay", "duplicate", "idempotency", "routing", "dlq", "sync", "async", "transaction", "regression", "billing", "rounding"))
 	fallback := RouteResult{Mode: "skip", Reason: "self_contained"}
-	if isGeneric {
+	if editorial {
+		fallback = RouteResult{Mode: "skip", Reason: "editorial"}
+	} else if isGeneric {
 		fallback = RouteResult{Mode: "skip", Reason: "general_question"}
 	} else if len(topTargets) > 0 {
 		fallback = RouteResult{Mode: "mcp", Reason: "topology_match", TopologyTargets: topTargets}
@@ -226,7 +225,7 @@ func (p *Project) Route(in RouteInput) (RouteResult, error) {
 			if len(parts) < 2 || !ws[parts[0]] {
 				continue
 			}
-			if !isGeneric && len(topTargets) == 0 {
+			if !editorial && !isGeneric && len(topTargets) == 0 {
 				fallback = RouteResult{Mode: "mcp", Reason: "discovery"}
 			}
 			matched := false
@@ -267,10 +266,7 @@ func (p *Project) Route(in RouteInput) (RouteResult, error) {
 			continue
 		}
 		keyVer := versionOf(terms(tk))
-		if ver != "" && keyVer != "" && ver != keyVer {
-			continue
-		}
-		if keyVer == "multiple" {
+		if !compatibleRuleVersion(ver, keyVer) {
 			continue
 		}
 		if keyVer != "" {
@@ -316,6 +312,9 @@ func (p *Project) Route(in RouteInput) (RouteResult, error) {
 	} else if hasObserved {
 		result.Mode = "verify"
 		result.Reason = "observed_rule_needs_test"
+	}
+	if editorial && result.Mode == "preload" {
+		return RouteResult{Mode: "skip", Reason: "editorial"}, nil
 	}
 	if raw, err := json.Marshal(result); err != nil || len(raw) > 3200 {
 		// A budget limit may defer evidence retrieval, never the warning.

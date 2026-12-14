@@ -12,6 +12,7 @@ type ProjectEntry = {
 };
 
 type DashboardData = {
+  edit_revision?: string;
   kind: "dashboard";
   project_name?: string;
   profile: string;
@@ -239,6 +240,7 @@ function renderLoading(args: Record<string, unknown> | undefined): void {
 }
 
 function renderDashboard(d: DashboardData): void {
+  if (lastDashboard !== d) pendingRemoveRepo = "";
   lastDashboard = d;
   const projectLabel = d.project_name || "default";
   const modelPill = d.model === "gemma2" ? pill("FULL · GEMMA2", "info") : pill("CORE · GO", "muted");
@@ -381,6 +383,7 @@ function renderDashboard(d: DashboardData): void {
     if (!name) return;
     panelError = "";
     activePanel = "none";
+    pendingRemoveRepo = "";
     renderLoading({ target: `switching to ${name}` });
     try {
       const res = await app.callServerTool({ name: "arturito_app_switch_profile", arguments: { name } });
@@ -476,7 +479,7 @@ function renderDashboard(d: DashboardData): void {
       return;
     }
     try {
-      const res = await app.callServerTool({ name: "arturito_app_add_repo", arguments: { path, name } });
+      const res = await app.callServerTool({ name: "arturito_app_add_repo", arguments: { path, name, edit_revision: d.edit_revision } });
       if (res.isError) {
         panelError = extractToolError(res);
         renderDashboard(d);
@@ -563,7 +566,7 @@ function renderDashboard(d: DashboardData): void {
       const target = pendingRemoveRepo;
       if (!target) return;
       try {
-        const res = await app.callServerTool({ name: "arturito_app_remove_repo", arguments: { name: target } });
+        const res = await app.callServerTool({ name: "arturito_app_remove_repo", arguments: { name: target, edit_revision: d.edit_revision } });
         if (res.isError) {
           panelError = extractToolError(res);
           pendingRemoveRepo = "";

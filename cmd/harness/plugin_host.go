@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,10 +27,14 @@ type pluginRegistry struct {
 // server, allowing the human operator to switch or create isolated projects
 // live from the Arturito dashboard without restarting MCP.
 type pluginHost struct {
-	mu       sync.RWMutex
-	dataDir  string
-	current  *review.Project
-	onSwitch func()
+	// Serialize dashboard snapshots, edits and switches, including their file I/O.
+	// Ordinary reads only take mu when acquiring the current project.
+	editMu     sync.Mutex
+	activation string
+	mu         sync.RWMutex
+	dataDir    string
+	current    *review.Project
+	onSwitch   func()
 }
 
 func openPluginHost(pluginData string) (*pluginHost, error) {
@@ -47,12 +53,14 @@ func openPluginHost(pluginData string) (*pluginHost, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := &pluginHost{dataDir: absDir, current: p}
+	h := &pluginHost{dataDir: absDir, current: p, activation: rand.Text()}
 	h.ensureRegistered(p.ProjectName(), p.ProfilePath())
 	return h, nil
 }
 
 func (h *pluginHost) Close() error {
+	h.editMu.Lock()
+	defer h.editMu.Unlock()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.current != nil {
@@ -164,14 +172,28 @@ func (h *pluginHost) listProjects() []review.ProjectEntry {
 }
 
 func (h *pluginHost) Dashboard(ctx context.Context) (review.DashboardSnapshot, error) {
+	h.editMu.Lock()
+	defer h.editMu.Unlock()
+	return h.dashboardLocked(ctx)
+}
+
+func (h *pluginHost) dashboardLocked(ctx context.Context) (review.DashboardSnapshot, error) {
 	cur := h.Current()
 	if cur == nil {
 		return review.DashboardSnapshot{}, errors.New("no active project")
+	}
+	revision, err := h.revisionLocked(cur)
+	if err != nil {
+		return review.DashboardSnapshot{}, err
 	}
 	snap, err := cur.Dashboard(ctx)
 	if err != nil {
 		return review.DashboardSnapshot{}, err
 	}
+	if after, err := h.revisionLocked(cur); err != nil || after != revision {
+		return review.DashboardSnapshot{}, errors.New("profile changed while loading dashboard: refresh and retry")
+	}
+	snap.EditRevision = revision
 	snap.CanSwitch = true
 	snap.Projects = h.listProjects()
 	return snap, nil
@@ -182,6 +204,12 @@ type switchProjectInput struct {
 }
 
 func (h *pluginHost) SwitchProject(ctx context.Context, in switchProjectInput) (review.DashboardSnapshot, error) {
+	h.editMu.Lock()
+	defer h.editMu.Unlock()
+	return h.switchProjectLocked(ctx, in)
+}
+
+func (h *pluginHost) switchProjectLocked(ctx context.Context, in switchProjectInput) (review.DashboardSnapshot, error) {
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
 		return review.DashboardSnapshot{}, errors.New("project name is required")
@@ -195,19 +223,9 @@ func (h *pluginHost) SwitchProject(ctx context.Context, in switchProjectInput) (
 	if err != nil {
 		return review.DashboardSnapshot{}, err
 	}
-	h.mu.Lock()
-	old := h.current
-	h.current = next
-	cb := h.onSwitch
-	h.mu.Unlock()
-	if old != nil {
-		_ = old.Close()
-	}
-	if cb != nil {
-		cb()
-	}
+	h.activateLocked(next)
 	_ = os.WriteFile(h.activePtrPath(), []byte(next.ProfilePath()+"\n"), 0600)
-	return h.Dashboard(ctx)
+	return h.dashboardLocked(ctx)
 }
 
 type createProjectInput struct {
@@ -216,6 +234,8 @@ type createProjectInput struct {
 }
 
 func (h *pluginHost) CreateProject(ctx context.Context, in createProjectInput) (review.DashboardSnapshot, error) {
+	h.editMu.Lock()
+	defer h.editMu.Unlock()
 	name := strings.ToLower(strings.TrimSpace(in.Name))
 	if !pluginProjectNamePattern.MatchString(name) {
 		return review.DashboardSnapshot{}, errors.New("use lowercase letters, numbers, hyphens or underscores (e.g. orders-kafka)")
@@ -233,7 +253,7 @@ func (h *pluginHost) CreateProject(ctx context.Context, in createProjectInput) (
 	if err := h.saveRegistry(reg); err != nil {
 		return review.DashboardSnapshot{}, err
 	}
-	return h.SwitchProject(ctx, switchProjectInput{Name: name})
+	return h.switchProjectLocked(ctx, switchProjectInput{Name: name})
 }
 
 type linkProfileInput struct {
@@ -242,6 +262,8 @@ type linkProfileInput struct {
 }
 
 func (h *pluginHost) LinkProfile(ctx context.Context, in linkProfileInput) (review.DashboardSnapshot, error) {
+	h.editMu.Lock()
+	defer h.editMu.Unlock()
 	profPath := strings.TrimSpace(in.Profile)
 	if profPath == "" {
 		return review.DashboardSnapshot{}, errors.New("profile path is required")
@@ -268,10 +290,23 @@ func (h *pluginHost) LinkProfile(ctx context.Context, in linkProfileInput) (revi
 		_ = p.Close()
 		return review.DashboardSnapshot{}, err
 	}
+	h.activateLocked(p)
+	_ = os.WriteFile(h.activePtrPath(), []byte(p.ProfilePath()+"\n"), 0600)
+	return h.dashboardLocked(ctx)
+}
+
+type addRepoUIInput struct {
+	EditRevision string `json:"edit_revision"`
+	Path         string `json:"path"`
+	Name         string `json:"name,omitempty"`
+	Branch       string `json:"branch,omitempty"`
+}
+
+func (h *pluginHost) activateLocked(next *review.Project) {
+	h.activation = rand.Text()
 	h.mu.Lock()
-	old := h.current
-	h.current = p
-	cb := h.onSwitch
+	old, cb := h.current, h.onSwitch
+	h.current = next
 	h.mu.Unlock()
 	if old != nil {
 		_ = old.Close()
@@ -279,14 +314,31 @@ func (h *pluginHost) LinkProfile(ctx context.Context, in linkProfileInput) (revi
 	if cb != nil {
 		cb()
 	}
-	_ = os.WriteFile(h.activePtrPath(), []byte(p.ProfilePath()+"\n"), 0600)
-	return h.Dashboard(ctx)
 }
 
-type addRepoUIInput struct {
-	Path   string `json:"path"`
-	Name   string `json:"name,omitempty"`
-	Branch string `json:"branch,omitempty"`
+// Bind both writes to the exact dashboard instance and profile contents.
+// Switching away and back must also invalidate a pending confirmation.
+func (h *pluginHost) revisionLocked(cur *review.Project) (string, error) {
+	digest, err := review.FileSHA256(cur.ProfilePath())
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(h.activation+digest))), nil
+}
+
+func (h *pluginHost) editTargetLocked(expected string) (*review.Project, error) {
+	cur := h.Current()
+	if cur == nil {
+		return nil, errors.New("no active project")
+	}
+	actual, err := h.revisionLocked(cur)
+	if err != nil {
+		return nil, err
+	}
+	if expected != actual {
+		return nil, errors.New("project changed: refresh the dashboard before editing repositories")
+	}
+	return cur, nil
 }
 
 func (h *pluginHost) reopenCurrent() error {
@@ -298,24 +350,16 @@ func (h *pluginHost) reopenCurrent() error {
 	if err != nil {
 		return err
 	}
-	h.mu.Lock()
-	old := h.current
-	h.current = next
-	cb := h.onSwitch
-	h.mu.Unlock()
-	if old != nil {
-		_ = old.Close()
-	}
-	if cb != nil {
-		cb()
-	}
+	h.activateLocked(next)
 	return nil
 }
 
 func (h *pluginHost) AddRepo(ctx context.Context, in addRepoUIInput) (review.DashboardSnapshot, error) {
-	cur := h.Current()
-	if cur == nil {
-		return review.DashboardSnapshot{}, errors.New("no active project")
+	h.editMu.Lock()
+	defer h.editMu.Unlock()
+	cur, err := h.editTargetLocked(in.EditRevision)
+	if err != nil {
+		return review.DashboardSnapshot{}, err
 	}
 	if _, err := review.AddRepo(ctx, cur.ProfilePath(), review.AddRepoInput{
 		Path:   in.Path,
@@ -327,17 +371,20 @@ func (h *pluginHost) AddRepo(ctx context.Context, in addRepoUIInput) (review.Das
 	if err := h.reopenCurrent(); err != nil {
 		return review.DashboardSnapshot{}, err
 	}
-	return h.Dashboard(ctx)
+	return h.dashboardLocked(ctx)
 }
 
 type removeRepoUIInput struct {
-	Name string `json:"name"`
+	EditRevision string `json:"edit_revision"`
+	Name         string `json:"name"`
 }
 
 func (h *pluginHost) RemoveRepo(ctx context.Context, in removeRepoUIInput) (review.DashboardSnapshot, error) {
-	cur := h.Current()
-	if cur == nil {
-		return review.DashboardSnapshot{}, errors.New("no active project")
+	h.editMu.Lock()
+	defer h.editMu.Unlock()
+	cur, err := h.editTargetLocked(in.EditRevision)
+	if err != nil {
+		return review.DashboardSnapshot{}, err
 	}
 	if _, err := review.RemoveRepo(cur.ProfilePath(), in.Name); err != nil {
 		return review.DashboardSnapshot{}, err
@@ -345,5 +392,5 @@ func (h *pluginHost) RemoveRepo(ctx context.Context, in removeRepoUIInput) (revi
 	if err := h.reopenCurrent(); err != nil {
 		return review.DashboardSnapshot{}, err
 	}
-	return h.Dashboard(ctx)
+	return h.dashboardLocked(ctx)
 }

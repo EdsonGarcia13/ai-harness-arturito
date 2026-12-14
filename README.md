@@ -144,6 +144,10 @@ flowchart LR
 
 ## 📦 Installation
 
+Installers preserve unrelated skills and locally modified copies. They only replace a skill when its contents still match the installer’s `.arturito-sha256` marker. Older installations without a marker are preserved too. Review any skipped directory and move it aside if you want the bundled version.
+
+When switching projects, refresh open dashboard cards before editing repositories. Changing a profile’s vault requires reopening the project or restarting MCP. Unregistering a checkout retains its service and Kafka connections in the topology.
+
 Choose **Core Install** (1 minute, pure Go — zero Python or model downloads) or **Full Install** (adds local bilingual semantic search with EmbeddingGemma 2 + built-in SQLite vector cache for large architecture vaults).
 
 | Component | Core Install | Full Install | Purpose |

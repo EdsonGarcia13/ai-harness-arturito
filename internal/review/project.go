@@ -24,21 +24,22 @@ var projectEncoder string
 const maxProfileBytes = 65536
 
 type Project struct {
-	mu             sync.RWMutex
-	profilePath    string
-	profileDir     string
-	profileModTime time.Time
-	keywordsOnly   bool
-	memoryDir      string
-	memoryID       string
-	topologyPath   string
-	root           *os.Root
-	notes          Notes
-	cache          string
-	repos          map[string]RepoConfig
-	checks         []SourceCheck
-	watches        []SourceWatch
-	aliases        map[string]string
+	mu            sync.RWMutex
+	profilePath   string
+	profileDir    string
+	vaultPath     string
+	profileDigest [sha256.Size]byte
+	keywordsOnly  bool
+	memoryDir     string
+	memoryID      string
+	topologyPath  string
+	root          *os.Root
+	notes         Notes
+	cache         string
+	repos         map[string]RepoConfig
+	checks        []SourceCheck
+	watches       []SourceWatch
+	aliases       map[string]string
 }
 
 type profile struct {
@@ -61,24 +62,43 @@ func canonical(path string) (string, error) {
 	return filepath.EvalSymlinks(abs)
 }
 
-func parseProfileFile(path string) (profile, time.Time, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return profile{}, time.Time{}, err
-	}
+func readProfile(path string) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return profile{}, time.Time{}, err
+		return nil, err
 	}
 	defer f.Close()
 	raw, err := io.ReadAll(io.LimitReader(f, maxProfileBytes+1))
+	if err != nil || len(raw) > maxProfileBytes {
+		return nil, fmt.Errorf("profile unreadable or exceeds %d bytes", maxProfileBytes)
+	}
+	return raw, nil
+}
+
+func decodeProfile(raw []byte) (profile, error) {
 	var cfg profile
 	dec := json.NewDecoder(bytes.NewReader(bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf"))))
 	dec.DisallowUnknownFields()
-	if err != nil || len(raw) > maxProfileBytes || dec.Decode(&cfg) != nil || dec.Decode(new(any)) != io.EOF || strings.TrimSpace(cfg.Vault) == "" || (cfg.Model != "" && cfg.Model != "gemma2" && cfg.Model != "none") {
-		return profile{}, time.Time{}, errors.New("invalid profile: specify vault, optional model gemma2 or none, cache, repos, topology, checks, watches and aliases")
+	if len(raw) > maxProfileBytes || dec.Decode(&cfg) != nil || dec.Decode(new(any)) != io.EOF || strings.TrimSpace(cfg.Vault) == "" || (cfg.Model != "" && cfg.Model != "gemma2" && cfg.Model != "none") {
+		return profile{}, errors.New("invalid profile: specify vault, optional model gemma2 or none, cache, repos, topology, checks, watches and aliases")
 	}
-	return cfg, info.ModTime(), nil
+	return cfg, nil
+}
+
+func parseProfileFile(path string) (profile, [sha256.Size]byte, error) {
+	raw, err := readProfile(path)
+	if err != nil {
+		return profile{}, [sha256.Size]byte{}, err
+	}
+	cfg, err := decodeProfile(raw)
+	return cfg, sha256.Sum256(raw), err
+}
+
+func resolveVault(dir, path string) (string, error) {
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(dir, path)
+	}
+	return canonical(path)
 }
 
 // Profiles are trusted local configuration. Only the operator chooses a root.
@@ -87,16 +107,12 @@ func OpenProject(file string) (*Project, error) {
 	if err != nil {
 		return nil, errors.New("cannot locate project profile")
 	}
-	cfg, modTime, err := parseProfileFile(path)
+	cfg, digest, err := parseProfileFile(path)
 	if err != nil {
 		return nil, err
 	}
 	dir := filepath.Dir(path)
-	vaultCfg := cfg.Vault
-	if !filepath.IsAbs(vaultCfg) {
-		vaultCfg = filepath.Join(dir, vaultCfg)
-	}
-	vault, err := canonical(vaultCfg)
+	vault, err := resolveVault(dir, cfg.Vault)
 	if err != nil {
 		return nil, errors.New("cannot locate project vault")
 	}
@@ -104,12 +120,13 @@ func OpenProject(file string) (*Project, error) {
 		return nil, errors.New("keep profiles outside the vault")
 	}
 	p := &Project{
-		profilePath:    path,
-		profileDir:     dir,
-		profileModTime: modTime,
-		checks:         cfg.Checks,
-		watches:        cfg.Watches,
-		keywordsOnly:   cfg.Model == "none",
+		profilePath:   path,
+		profileDir:    dir,
+		vaultPath:     vault,
+		profileDigest: digest,
+		checks:        cfg.Checks,
+		watches:       cfg.Watches,
+		keywordsOnly:  cfg.Model == "none",
 	}
 	if cfg.Memory != "" {
 		if !memoryIDPattern.MatchString(cfg.Memory) {
@@ -202,30 +219,35 @@ func (p *Project) maybeReloadProfile() error {
 	if p.profilePath == "" {
 		return nil
 	}
-	info, err := os.Stat(p.profilePath)
+	// A profile can be replaced without changing its timestamp. Hash the
+	// bounded file and only decode/rebuild bindings when its contents change.
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	raw, err := readProfile(p.profilePath)
 	if err != nil {
 		return errors.New("project profile unavailable")
 	}
-	p.mu.RLock()
-	unchanged := info.ModTime().Equal(p.profileModTime)
-	p.mu.RUnlock()
-	if unchanged {
+	digest := sha256.Sum256(raw)
+	if digest == p.profileDigest {
 		return nil
 	}
-	cfg, modTime, err := parseProfileFile(p.profilePath)
+	cfg, err := decodeProfile(raw)
 	if err != nil {
 		return err
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	if len(p.repos) > 0 && len(cfg.Repos) == 0 {
 		return errors.New("repository binding removed: restart MCP after reviewing this profile")
 	}
 	if cfg.Memory != p.memoryID {
 		return errors.New("profile memory scope changed: restart MCP to switch projects")
 	}
-	tmp := &Project{checks: cfg.Checks, watches: cfg.Watches}
-	if err := tmp.applyDynamicConfig(p.profileDir, "", cfg); err != nil {
+	// Notes, revision refs and the semantic cache belong to the opened vault.
+	vault, err := resolveVault(p.profileDir, cfg.Vault)
+	if err != nil || vault != p.vaultPath {
+		return errors.New("profile vault changed or unavailable: restart MCP to reopen the project")
+	}
+	tmp := &Project{}
+	if err := tmp.applyDynamicConfig(p.profileDir, vault, cfg); err != nil {
 		return err
 	}
 	p.repos = tmp.repos
@@ -233,7 +255,7 @@ func (p *Project) maybeReloadProfile() error {
 	p.watches = tmp.watches
 	p.topologyPath = tmp.topologyPath
 	p.aliases = tmp.aliases
-	p.profileModTime = modTime
+	p.profileDigest = digest
 	return nil
 }
 

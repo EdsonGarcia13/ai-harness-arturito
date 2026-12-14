@@ -22,6 +22,7 @@ type DashboardSnapshot struct {
 	Profile           string         `json:"profile"`
 	Model             string         `json:"model,omitempty"`
 	Healthy           bool           `json:"healthy"`
+	EditRevision      string         `json:"edit_revision,omitempty"`
 	CanSwitch         bool           `json:"can_switch,omitempty"`
 	Projects          []ProjectEntry `json:"projects,omitempty"`
 	ReviewedRules     int            `json:"reviewed_rules"`

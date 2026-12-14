@@ -362,12 +362,7 @@ func (p *Project) serviceImpact(top Topology, name string, spec ServiceSpec) Imp
 				}
 			}
 		}
-		if strings.EqualFold(spec.MigrationState, "dual_write") && !prod.Outbox {
-			out.Warnings = append(out.Warnings, fmt.Sprintf("dual_write producer %q for %s has outbox=false (risk of DB/Kafka divergence)", name, prod.Event))
-		}
-		if prod.PartitionKey == "" {
-			out.Warnings = append(out.Warnings, fmt.Sprintf("producer %q for %s has no partition_key declared", name, prod.Event))
-		}
+		out.Warnings = appendProducerWarnings(out.Warnings, name, spec.MigrationState, prod.Event, prod.PartitionKey, prod.Outbox)
 		out.Produces = append(out.Produces, pi)
 	}
 	// Consumed events + who produces them.
@@ -400,6 +395,16 @@ func (p *Project) serviceImpact(top Topology, name string, spec ServiceSpec) Imp
 	out.NeighborRules, out.Warnings = p.resolveNeighborRules(top, name, spec, out, out.Warnings)
 	out.Contracts, out.Warnings = p.findVaultContracts(serviceContractEntities(name, spec), out.Warnings)
 	return out
+}
+
+func appendProducerWarnings(warnings []string, service, migration, event, partition string, outbox bool) []string {
+	if strings.EqualFold(strings.TrimSpace(migration), "dual_write") && !outbox {
+		warnings = append(warnings, fmt.Sprintf("dual_write producer %q for %s has outbox=false (risk of DB/Kafka divergence)", service, event))
+	}
+	if strings.TrimSpace(partition) == "" {
+		warnings = append(warnings, fmt.Sprintf("producer %q for %s has no partition_key declared", service, event))
+	}
+	return warnings
 }
 
 func (p *Project) eventOrTopicImpact(top Topology, target string) (ImpactResult, bool) {
@@ -484,9 +489,7 @@ func (p *Project) eventOrTopicImpact(top Topology, target string) (ImpactResult,
 		warnings = append(warnings, fmt.Sprintf("%s %q has consumers but no producer in topology", kind, canonicalTarget))
 	}
 	for _, prod := range producers {
-		if prod.PartitionKey == "" {
-			warnings = append(warnings, fmt.Sprintf("producer %q for %s has no partition_key declared", prod.Service, prod.Event))
-		}
+		warnings = appendProducerWarnings(warnings, prod.Service, top.Services[prod.Service].MigrationState, prod.Event, prod.PartitionKey, prod.Outbox)
 	}
 	for _, cons := range consumers {
 		if strings.TrimSpace(cons.IdempotencyKey) == "" {
@@ -497,8 +500,11 @@ func (p *Project) eventOrTopicImpact(top Topology, target string) (ImpactResult,
 		}
 	}
 	var ruleKeys []string
+	version := versionOf(terms(canonicalTarget))
 	for k := range ruleSet {
-		ruleKeys = append(ruleKeys, k)
+		if compatibleRuleVersion(version, versionOf(terms(k))) {
+			ruleKeys = append(ruleKeys, k)
+		}
 	}
 	sort.Strings(ruleKeys)
 	rules, warnings := p.resolveLinkedRules(ruleKeys, warnings)
