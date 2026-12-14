@@ -84,7 +84,7 @@ func TestDualWriteWarningsAcrossTargets(t *testing.T) {
 
 func TestUnregisterPreservesKafkaTopology(t *testing.T) {
 	a, dir := versionedOrders(t)
-	_, err := RemoveRepo(a.Profile, "orders")
+	_, err := RemoveRepo(t.Context(), a.Profile, "orders")
 	requireOK(t, err)
 	for _, repo := range []string{"", "orders"} {
 		if repo != "" {

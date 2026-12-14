@@ -187,7 +187,7 @@ func TestAddRepoPreservesPendingDriftAndCaseREST(t *testing.T) {
 	if err := os.RemoveAll(beta); err != nil {
 		t.Fatal(err)
 	}
-	remRep, err := RemoveRepo(initRep.Profile, "beta")
+	remRep, err := RemoveRepo(t.Context(), initRep.Profile, "beta")
 	if err != nil || remRep.Repo != "beta" || len(remRep.RemovedWatches) != 1 || !remRep.TopologyUpdated {
 		t.Fatal("unexpected RemoveRepo report:", remRep, err)
 	}

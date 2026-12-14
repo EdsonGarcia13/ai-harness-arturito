@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/EdsonGarcia13/ai-harness-arturito/internal/fileutil"
 )
 
 type InitReport struct {
@@ -396,7 +398,7 @@ func syncStatePath(profilePath string) string {
 }
 
 func loadSyncState(profilePath string) SyncStateFile {
-	raw, err := os.ReadFile(syncStatePath(profilePath))
+	raw, err := fileutil.Read(syncStatePath(profilePath))
 	if err != nil {
 		return SyncStateFile{Repos: map[string]RepoSyncState{}}
 	}
@@ -770,5 +772,5 @@ func writeJSONFile(path string, v any) error {
 		return err
 	}
 	b = append(b, '\n')
-	return os.WriteFile(path, b, 0600)
+	return fileutil.Replace(path, b)
 }

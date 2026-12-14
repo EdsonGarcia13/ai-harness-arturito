@@ -1,7 +1,12 @@
 package review
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -171,8 +176,80 @@ func TestGemmaSharedIncrementalIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(2, 0)
-	removed, err := RemoveRepo(rep.Profile, "orders")
+	removed, err := RemoveRepo(ctx, rep.Profile, "orders")
 	if err != nil || removed.Index == nil || removed.Index.Windows != 1 || removed.Index.Computed != 0 {
 		t.Fatal(removed, err)
+	}
+}
+
+func TestRemoveRepoHonorsIndexCancellation(t *testing.T) {
+	t.Setenv("ARTURITO_MODEL_DIR", "")
+	rep, err := InitProject(t.TempDir(), "orders", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RegisterRepo(t.Context(), rep.Profile, AddRepoInput{Path: t.TempDir(), Name: "orders"}); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	removed, err := RemoveRepo(ctx, rep.Profile, "orders")
+	if err != nil || removed.Repo != "orders" || removed.Index != nil || removed.IndexWarning != context.Canceled.Error() {
+		t.Fatalf("expected successful removal with cancelled indexing, got %+v, %v", removed, err)
+	}
+	cfg, _, err := parseProfileFile(rep.Profile)
+	if err != nil || len(cfg.Repos) != 0 {
+		t.Fatalf("removal must remain committed: %v, %v", cfg.Repos, err)
+	}
+}
+
+func TestStaleGemmaSnapshotCannotEvictCurrentVectors(t *testing.T) {
+	if !ModelConfigured() {
+		t.Skip("requires Gemma")
+	}
+	rep, err := InitProject(t.TempDir(), "orders", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, oldDigest, err := parseProfileFile(rep.Profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkout := t.TempDir()
+	if err := os.WriteFile(filepath.Join(checkout, "package.json"), []byte(`{"dependencies":{"event-bus":"1.0.0"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	_, err = RegisterRepo(ctx, rep.Profile, AddRepoInput{Path: checkout, Name: "orders"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := OpenProject(rep.Profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if stats, err := p.Index(ctx); err != nil || stats.Windows != 2 || stats.Computed != 2 {
+		t.Fatal(stats, err)
+	}
+
+	// Simulate an earlier, empty cache update that reaches SQLite after registration.
+	input, err := json.Marshal(map[string]any{
+		"sections": [][3]string{}, "query": "", "index_only": true, "cache": p.cache,
+		"profile": p.profilePath, "profile_digest": fmt.Sprintf("%x", oldDigest),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(ctx, os.Getenv("ARTURITO_PYTHON"), "-I", "-B", "-c", projectEncoder, os.Getenv("ARTURITO_MODEL_DIR"))
+	cmd.Stdin = bytes.NewReader(input)
+	raw, err := cmd.Output()
+	var reply ranking
+	if err != nil || json.Unmarshal(raw, &reply) != nil || reply.Error != "profile_changed" {
+		t.Fatalf("unexpected encoder response %s, %v", raw, err)
+	}
+	if stats, err := p.Index(ctx); err != nil || stats.Windows != 2 || stats.Computed != 0 {
+		t.Fatal(stats, err)
 	}
 }

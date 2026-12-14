@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/EdsonGarcia13/ai-harness-arturito/internal/fileutil"
 	"github.com/EdsonGarcia13/ai-harness-arturito/internal/review"
 )
 
@@ -129,7 +130,7 @@ func (h *pluginHost) lockLibrary(ctx context.Context) (*os.File, error) {
 
 func (h *pluginHost) loadRegistry() (pluginRegistry, error) {
 	reg := pluginRegistry{Profiles: map[string]string{}}
-	raw, err := os.ReadFile(h.registryPath())
+	raw, err := fileutil.Read(h.registryPath())
 	if err == nil {
 		if err := json.Unmarshal(raw, &reg); err != nil {
 			return reg, errors.New("invalid project registry: restore registry.json before editing")
@@ -170,24 +171,7 @@ func (h *pluginHost) saveRegistry(reg pluginRegistry) error {
 		return err
 	}
 	b = append(b, '\n')
-	return replaceLibraryFile(h.registryPath(), b)
-}
-
-func replaceLibraryFile(target string, data []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(target), ".arturito-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	_, err = f.Write(data)
-	closeErr := f.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	return os.Rename(f.Name(), target)
+	return fileutil.Replace(h.registryPath(), b)
 }
 
 func (h *pluginHost) ensureRegistered(name, profilePath string) error {
@@ -304,7 +288,7 @@ func (h *pluginHost) switchProjectLocked(ctx context.Context, in switchProjectIn
 	if err != nil {
 		return review.DashboardSnapshot{}, err
 	}
-	if err := replaceLibraryFile(h.activePtrPath(), []byte(next.ProfilePath()+"\n")); err != nil {
+	if err := fileutil.Replace(h.activePtrPath(), []byte(next.ProfilePath()+"\n")); err != nil {
 		next.Close()
 		return review.DashboardSnapshot{}, err
 	}
@@ -401,7 +385,7 @@ func (h *pluginHost) LinkProfile(ctx context.Context, in linkProfileInput) (revi
 		_ = p.Close()
 		return review.DashboardSnapshot{}, err
 	}
-	if err := replaceLibraryFile(h.activePtrPath(), []byte(p.ProfilePath()+"\n")); err != nil {
+	if err := fileutil.Replace(h.activePtrPath(), []byte(p.ProfilePath()+"\n")); err != nil {
 		p.Close()
 		return review.DashboardSnapshot{}, err
 	}
@@ -469,31 +453,12 @@ func (h *pluginHost) reopenCurrent() error {
 }
 
 func (h *pluginHost) AddRepo(ctx context.Context, in addRepoUIInput) (review.DashboardSnapshot, error) {
-	h.editMu.Lock()
-	defer h.editMu.Unlock()
-	lock, err := h.lockLibrary(ctx)
-	if err != nil {
-		return review.DashboardSnapshot{}, err
-	}
-	defer lock.Close()
-	cur, err := h.editTargetLocked(in.EditRevision)
-	if err != nil {
-		return review.DashboardSnapshot{}, err
-	}
-	report, err := review.AddRepo(ctx, cur.ProfilePath(), review.AddRepoInput{
-		Path:   in.Path,
-		Name:   in.Name,
-		Branch: in.Branch,
+	return h.editRepos(ctx, in.EditRevision, func(profile string) (review.IndexUpdate, error) {
+		report, err := review.RegisterRepo(ctx, profile, review.AddRepoInput{
+			Path: in.Path, Name: in.Name, Branch: in.Branch,
+		})
+		return report.IndexUpdate, err
 	})
-	if err != nil {
-		return review.DashboardSnapshot{}, err
-	}
-	if err := h.reopenCurrent(); err != nil {
-		return review.DashboardSnapshot{}, err
-	}
-	snap, err := h.dashboardLocked(ctx)
-	snap.IndexUpdate = report.IndexUpdate
-	return snap, err
 }
 
 type removeRepoUIInput struct {
@@ -502,25 +467,42 @@ type removeRepoUIInput struct {
 }
 
 func (h *pluginHost) RemoveRepo(ctx context.Context, in removeRepoUIInput) (review.DashboardSnapshot, error) {
+	return h.editRepos(ctx, in.EditRevision, func(profile string) (review.IndexUpdate, error) {
+		report, err := review.UnregisterRepo(profile, in.Name)
+		return report.IndexUpdate, err
+	})
+}
+
+func (h *pluginHost) editRepos(ctx context.Context, revision string, edit func(string) (review.IndexUpdate, error)) (review.DashboardSnapshot, error) {
+	snap, pending, err := h.applyRepoEdit(ctx, revision, edit)
+	if err != nil {
+		return snap, err
+	}
+	// The snapshot belongs to the edited profile even if this host switches
+	// projects during indexing. A subsequent edit must still check its revision.
+	snap.IndexUpdate = pending.Refresh(ctx)
+	return snap, nil
+}
+
+func (h *pluginHost) applyRepoEdit(ctx context.Context, revision string, edit func(string) (review.IndexUpdate, error)) (review.DashboardSnapshot, review.IndexUpdate, error) {
 	h.editMu.Lock()
 	defer h.editMu.Unlock()
 	lock, err := h.lockLibrary(ctx)
 	if err != nil {
-		return review.DashboardSnapshot{}, err
+		return review.DashboardSnapshot{}, review.IndexUpdate{}, err
 	}
 	defer lock.Close()
-	cur, err := h.editTargetLocked(in.EditRevision)
+	cur, err := h.editTargetLocked(revision)
 	if err != nil {
-		return review.DashboardSnapshot{}, err
+		return review.DashboardSnapshot{}, review.IndexUpdate{}, err
 	}
-	report, err := review.RemoveRepo(cur.ProfilePath(), in.Name)
+	pending, err := edit(cur.ProfilePath())
 	if err != nil {
-		return review.DashboardSnapshot{}, err
+		return review.DashboardSnapshot{}, review.IndexUpdate{}, err
 	}
 	if err := h.reopenCurrent(); err != nil {
-		return review.DashboardSnapshot{}, err
+		return review.DashboardSnapshot{}, review.IndexUpdate{}, err
 	}
 	snap, err := h.dashboardLocked(ctx)
-	snap.IndexUpdate = report.IndexUpdate
-	return snap, err
+	return snap, pending, err
 }

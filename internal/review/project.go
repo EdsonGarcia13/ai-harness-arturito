@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/EdsonGarcia13/ai-harness-arturito/internal/fileutil"
 )
 
 //go:embed project.py
@@ -66,7 +68,7 @@ func canonical(path string) (string, error) {
 }
 
 func readProfile(path string) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := fileutil.Open(path)
 	if err != nil {
 		return nil, err
 	}
@@ -436,6 +438,9 @@ func (p *Project) retrieve(ctx context.Context, in SearchInput, mode retrievalMo
 	if err := p.CheckSources(); err != nil {
 		return page, Stats{}, err
 	}
+	p.mu.RLock()
+	profileDigest := p.profileDigest
+	p.mu.RUnlock()
 	var parts []part
 	var exact [][3]int
 	sections := make([][3]string, 0)
@@ -508,7 +513,15 @@ func (p *Project) retrieve(ctx context.Context, in SearchInput, mode retrievalMo
 		return page, Stats{}, errors.New("configure local Python and EmbeddingGemma 2 paths for semantic retrieval")
 	}
 	// Empty snapshots also evict vectors for removed sources.
-	input, err := json.Marshal(map[string]any{"sections": sections, "query": in.Query, "semantic_only": mode == semantic, "index_only": mode == indexOnly, "cache": p.cache})
+	request := map[string]any{
+		"sections": sections, "query": in.Query, "semantic_only": mode == semantic,
+		"index_only": mode == indexOnly, "cache": p.cache,
+	}
+	if p.cache != "" && p.profilePath != "" {
+		request["profile"] = p.profilePath
+		request["profile_digest"] = fmt.Sprintf("%x", profileDigest)
+	}
+	input, err := json.Marshal(request)
 	if err != nil {
 		return page, Stats{}, err
 	}
@@ -531,6 +544,8 @@ func (p *Project) retrieve(ctx context.Context, in SearchInput, mode retrievalMo
 	switch result.Error {
 	case "query":
 		return page, Stats{}, errors.New("shorten the query to fit the embedding model")
+	case "profile_changed":
+		return page, Stats{}, errors.New("profile changed while indexing: retry")
 	case "capacity":
 		return page, Stats{}, errors.New("select a smaller vault: maximum 4096 windows")
 	case "":

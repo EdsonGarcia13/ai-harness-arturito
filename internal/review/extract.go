@@ -332,11 +332,23 @@ func skipArtifactDirectory(full, name string) bool {
 // Registration is already durable when warming the cache. Report failures
 // separately so callers know to retry indexing, never to repeat the edit.
 type IndexUpdate struct {
-	Index        *Stats `json:"index,omitempty"`
-	IndexWarning string `json:"index_warning,omitempty"`
+	Index          *Stats `json:"index,omitempty"`
+	IndexWarning   string `json:"index_warning,omitempty"`
+	pendingProfile string
+}
+
+// Refresh indexes the edited profile using the caller's context.
+func (u IndexUpdate) Refresh(ctx context.Context) IndexUpdate {
+	if u.pendingProfile == "" {
+		return u
+	}
+	return updateIndex(ctx, u.pendingProfile)
 }
 
 func updateIndex(ctx context.Context, profilePath string) IndexUpdate {
+	if err := ctx.Err(); err != nil {
+		return IndexUpdate{IndexWarning: err.Error()}
+	}
 	p, err := OpenProject(profilePath)
 	if err == nil {
 		defer p.Close()

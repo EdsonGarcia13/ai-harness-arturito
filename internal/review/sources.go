@@ -13,6 +13,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/EdsonGarcia13/ai-harness-arturito/internal/fileutil"
 )
 
 const (
@@ -77,7 +79,7 @@ func FileSHA256(file string) (string, error) {
 	if info.Size() > maxSourceFileSize {
 		return "", errors.New("file exceeds 4 MiB limit")
 	}
-	f, err := os.Open(file)
+	f, err := fileutil.Open(file)
 	if err != nil {
 		return "", err
 	}

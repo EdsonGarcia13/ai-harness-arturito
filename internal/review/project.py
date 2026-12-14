@@ -125,6 +125,16 @@ def search(req, db):
                 best = (score, index, start, end)
         if best:
             ranked.append(best)
+    # The repository edit can finish while an older snapshot waits for SQLite.
+    # Keep that snapshot from replacing the vectors for the newer profile.
+    if req.get("profile"):
+        try:
+            with open(req["profile"], "rb") as profile:
+                current = hashlib.file_digest(profile, "sha256").hexdigest()
+        except OSError:
+            return {"error": "profile_changed"}
+        if current != req["profile_digest"]:
+            return {"error": "profile_changed"}
     db.executemany("DELETE FROM vectors WHERE key=?", [(key,) for key in existing - used])
     db.commit()
     ranked.sort(key=lambda r: -r[0])

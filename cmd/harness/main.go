@@ -246,7 +246,7 @@ glob schema watches, Kafka blast-radius tracing, and read-only MCP tools.`,
 			if vault != "" || profile == "" {
 				return fmt.Errorf("use --profile alone to select a project")
 			}
-			out, err := review.RemoveRepo(profile, args[0])
+			out, err := review.RemoveRepo(cmd.Context(), profile, args[0])
 			return write(cmd, out, err)
 		}}
 	repoCmd.AddCommand(repoAddCmd, repoRemoveCmd)

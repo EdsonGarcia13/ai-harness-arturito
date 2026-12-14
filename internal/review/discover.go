@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/EdsonGarcia13/ai-harness-arturito/internal/fileutil"
 )
 
 type AddRepoInput struct {
@@ -46,11 +48,20 @@ var (
 	safeRepoNameRe       = regexp.MustCompile(`[^a-z0-9_-]+`)
 )
 
-// AddRepo registers a local microservice repository in the profile, auto-detects
+// AddRepo registers a checkout and warms its index.
+func AddRepo(ctx context.Context, profilePath string, in AddRepoInput) (AddRepoReport, error) {
+	report, err := RegisterRepo(ctx, profilePath, in)
+	if err == nil {
+		report.IndexUpdate = report.IndexUpdate.Refresh(ctx)
+	}
+	return report, err
+}
+
+// RegisterRepo registers a local microservice repository in the profile, auto-detects
 // its language, git tracking branch, contract/schema/Kafka watch patterns, and
 // baseline watch SHA-256 manifest, and adds a starter service entry to topology.json
-// without overwriting existing hand-curated entries.
-func AddRepo(ctx context.Context, profilePath string, in AddRepoInput) (AddRepoReport, error) {
+// without overwriting existing hand-curated entries. Call Refresh after releasing edit locks.
+func RegisterRepo(ctx context.Context, profilePath string, in AddRepoInput) (AddRepoReport, error) {
 	p, err := OpenProject(profilePath)
 	if err != nil {
 		return AddRepoReport{}, err
@@ -171,7 +182,7 @@ func AddRepo(ctx context.Context, profilePath string, in AddRepoInput) (AddRepoR
 	if err := new(Project).applyDynamicConfig(p.profileDir, p.vaultPath, candidate); err != nil {
 		return AddRepoReport{}, err
 	}
-	if err := os.WriteFile(p.profilePath, raw, 0600); err != nil {
+	if err := fileutil.Replace(p.profilePath, raw); err != nil {
 		return AddRepoReport{}, err
 	}
 
@@ -233,7 +244,7 @@ func AddRepo(ctx context.Context, profilePath string, in AddRepoInput) (AddRepoR
 		return AddRepoReport{}, err
 	}
 	if cfg.Repos[len(cfg.Repos)-1].Extract {
-		rep.IndexUpdate = updateIndex(ctx, p.profilePath)
+		rep.IndexUpdate.pendingProfile = p.profilePath
 	}
 	return rep, nil
 }
@@ -245,10 +256,20 @@ type RemoveRepoReport struct {
 	TopologyUpdated bool     `json:"topology_updated"`
 }
 
-// RemoveRepo unregisters a repository and its own repo-scoped watches without
+// RemoveRepo unregisters a checkout and refreshes its index.
+func RemoveRepo(ctx context.Context, profilePath, repoName string) (RemoveRepoReport, error) {
+	report, err := UnregisterRepo(profilePath, repoName)
+	if err == nil {
+		report.IndexUpdate = report.IndexUpdate.Refresh(ctx)
+	}
+	return report, err
+}
+
+// UnregisterRepo unregisters a repository and its own repo-scoped watches without
 // touching any other repository's checks, watches, or pending drift. Works even
 // if the repository directory was already deleted or moved on disk.
-func RemoveRepo(profilePath, repoName string) (RemoveRepoReport, error) {
+// Call Refresh after releasing edit locks.
+func UnregisterRepo(profilePath, repoName string) (RemoveRepoReport, error) {
 	p, err := OpenProject(profilePath)
 	if err != nil {
 		return RemoveRepoReport{}, err
@@ -336,7 +357,7 @@ func RemoveRepo(profilePath, repoName string) (RemoveRepoReport, error) {
 	}
 
 	if extracted {
-		rep.IndexUpdate = updateIndex(context.Background(), p.profilePath)
+		rep.IndexUpdate.pendingProfile = p.profilePath
 	}
 	return rep, nil
 }
