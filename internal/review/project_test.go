@@ -451,6 +451,37 @@ assert r_pkg_stale == {"error": "observed_changed"}, f"expected observed_changed
 after_pkg_keys = sorted(row[0] for row in db.execute("SELECT key FROM vectors"))
 assert after_pkg_keys == pkg_v2_keys, "stale package.json run overwrote v2 cache vectors!"
 
+# 5) Concurrent NEW manifest added while Host A runs with observed_files=[]:
+#    Host B indexes the brand-new manifest (bumping PRAGMA user_version); when Host A
+#    commits, cur_gen != cache_gen so Host A MUST NOT delete Host B's freshly indexed vector.
+v2_base = [["retry / Retry Policy", "Retry Policy", "Allow two retries."]]
+r_base = ns["search"]({
+    "sections": v2_base, "query": "", "index_only": True,
+    "vault_dir": vault_dir, "vault_digest": cur_v_digest,
+}, db)
+assert r_base["windows"] == 1 and db.execute("SELECT count(*) FROM vectors").fetchone()[0] == 1
+
+new_manifest_key = []
+def add_brand_new_manifest():
+    other = sqlite3.connect(db_path, timeout=20, isolation_level=None)
+    rb = ns["search"]({
+        "sections": v2_base + [["repo://app/go.mod / Observed dependencies in app", "Observed dependencies in app", "mod@v1.0.0"]],
+        "query": "", "index_only": True,
+        "vault_dir": vault_dir, "vault_digest": cur_v_digest,
+    }, other)
+    assert rb["windows"] == 2 and rb["computed"] == 1, rb
+    new_manifest_key.extend(sorted(row[0] for row in other.execute("SELECT key FROM vectors")))
+    other.close()
+
+StubEncoder.hook = add_brand_new_manifest
+r_old_no_manifest = ns["search"]({
+    "sections": v2_base, "query": "retries",
+    "vault_dir": vault_dir, "vault_digest": cur_v_digest,
+}, db)
+assert "error" not in r_old_no_manifest, r_old_no_manifest
+kept_keys = sorted(row[0] for row in db.execute("SELECT key FROM vectors"))
+assert kept_keys == new_manifest_key and len(kept_keys) == 2, f"older run pruned newly added manifest vector: {len(kept_keys)}"
+
 db.close()
 print("CI_PYTHON_CONCURRENCY_OK")
 `

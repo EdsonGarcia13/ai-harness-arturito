@@ -140,6 +140,7 @@ def search(req, db):
     db.execute("PRAGMA secure_delete=ON")
     # Load cached vectors in one bulk read and run ONNX inference OUTSIDE any
     # SQLite write transaction so concurrent hosts never hit database-locked timeouts.
+    cache_gen = db.execute("PRAGMA user_version").fetchone()[0]
     cached = {}
     try:
         for row_key, row_data in db.execute("SELECT key, data FROM vectors"):
@@ -225,15 +226,22 @@ def search(req, db):
             if cur_obs != obs_digest:
                 db.execute("ROLLBACK")
                 return {"error": "observed_changed"}
+        cur_gen = db.execute("PRAGMA user_version").fetchone()[0]
         existing = {row[0] for row in db.execute("SELECT key FROM vectors")}
         # Restore any used vector evicted concurrently while this run was outside
         # the transaction, as well as newly computed or repaired vectors.
         to_write = [(k, v) for k, v in used_vectors.items() if k not in existing or k in recomputed]
         if to_write:
             db.executemany("INSERT OR REPLACE INTO vectors VALUES (?,?)", to_write)
-        stale = [(key,) for key in existing - used_vectors.keys()]
+        # Only prune stale vectors if no concurrent session committed a newer
+        # cache generation while this snapshot ran (avoids deleting vectors
+        # freshly indexed for a newly added manifest such as package.json).
+        stale = [(key,) for key in existing - used_vectors.keys()] if cur_gen == cache_gen else []
         if stale:
             db.executemany("DELETE FROM vectors WHERE key=?", stale)
+        if to_write or stale:
+            next_gen = (cur_gen + 1) & 0x7FFFFFFF
+            db.execute(f"PRAGMA user_version = {next_gen}")
         db.execute("COMMIT")
     except Exception:
         if db.in_transaction:
