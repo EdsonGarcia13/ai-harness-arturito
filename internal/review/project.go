@@ -469,6 +469,12 @@ func (p *Project) retrieve(ctx context.Context, in SearchInput, mode retrievalMo
 		return page, Stats{}, errors.New("ambiguous heading: inspect the conflicting notes before relying on this rule")
 	}
 	if len(exact) == 1 {
+		if err := p.CheckSources(); err != nil {
+			return page, Stats{}, err
+		}
+		if curVault, err := p.notes.digest(); err != nil || curVault != vaultDigest {
+			return page, Stats{}, errors.New("vault notes changed while searching: retry")
+		}
 		out, err := evidence(in.Query, parts, exact)
 		return out, Stats{Exact: true}, err
 	}
@@ -476,7 +482,7 @@ func (p *Project) retrieve(ctx context.Context, in SearchInput, mode retrievalMo
 		return page, Stats{}, nil
 	}
 	// An observation must never satisfy exact contract lookup.
-	observed, err := p.observations(ctx)
+	observed, observedFiles, err := p.observationsWithFiles(ctx)
 	if err != nil {
 		return page, Stats{}, err
 	}
@@ -509,6 +515,15 @@ func (p *Project) retrieve(ctx context.Context, in SearchInput, mode retrievalMo
 		if curVault, err := p.notes.digest(); err != nil || curVault != vaultDigest {
 			return page, Stats{}, errors.New("vault notes changed while searching: retry")
 		}
+		if len(observed) > 0 || p.hasExtractRepos() {
+			current, e := p.observations(ctx)
+			if e != nil {
+				return page, Stats{}, e
+			}
+			if !slices.Equal(current, observed) {
+				return page, Stats{}, errors.New("repository evidence changed while indexing: retry")
+			}
+		}
 		out, err := evidence(in.Query, parts, ranked)
 		return out, Stats{Keywords: true}, err
 	}
@@ -527,6 +542,9 @@ func (p *Project) retrieve(ctx context.Context, in SearchInput, mode retrievalMo
 	if p.vaultPath != "" {
 		request["vault_dir"] = p.vaultPath
 		request["vault_digest"] = vaultDigest
+	}
+	if len(observedFiles) > 0 {
+		request["observed_files"] = observedFiles
 	}
 	input, err := json.Marshal(request)
 	if err != nil {
@@ -555,6 +573,8 @@ func (p *Project) retrieve(ctx context.Context, in SearchInput, mode retrievalMo
 		return page, Stats{}, errors.New("profile changed while indexing: retry")
 	case "vault_changed":
 		return page, Stats{}, errors.New("vault notes changed while searching: retry")
+	case "observed_changed":
+		return page, Stats{}, errors.New("repository evidence changed while indexing: retry")
 	case "capacity":
 		return page, Stats{}, errors.New("select a smaller vault: maximum 4096 windows")
 	case "":
@@ -568,7 +588,7 @@ func (p *Project) retrieve(ctx context.Context, in SearchInput, mode retrievalMo
 		return page, Stats{}, errors.New("vault notes changed while searching: retry")
 	}
 	// A different host can edit an unwatched manifest while Gemma runs.
-	if len(observed) > 0 {
+	if len(observed) > 0 || p.hasExtractRepos() {
 		current, e := p.observations(ctx)
 		if e != nil {
 			return page, Stats{}, e

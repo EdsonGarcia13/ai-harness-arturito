@@ -3,10 +3,12 @@ package review
 import (
 	"bytes"
 	"encoding/json"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -284,6 +286,16 @@ func TestProjectPyConcurrencyAndVaultFreshnessWithoutGemma(t *testing.T) {
 	put(t, filepath.Join(vault, ".hidden.md"), "# Secret\nIgnored.\n")
 	put(t, filepath.Join(vault, "attachments", "ignore.md"), "# Ignored\nAttachment.\n")
 	put(t, filepath.Join(vault, "adjuntos", "ignorado.md"), "# Ignorado\nAdjunto.\n")
+	// On Windows, verify real NTFS directory junctions are skipped identically by Go and Python.
+	if runtime.GOOS == "windows" {
+		outside := t.TempDir()
+		put(t, filepath.Join(outside, "escaped.md"), "# Escaped\nMust not be digested.\n")
+		junction := filepath.Join(vault, "linked-junction")
+		if out, err := exec.Command("cmd", "/c", "mklink", "/J", junction, outside).CombinedOutput(); err != nil {
+			t.Fatalf("mklink /J failed: %v\n%s", err, string(out))
+		}
+		t.Cleanup(func() { _ = os.Remove(junction) })
+	}
 
 	p := openFixture(t, dir, "ci", `{"vault":"vault","model":"none"}`)
 	goDigest, err := p.notes.digest()
@@ -291,6 +303,8 @@ func TestProjectPyConcurrencyAndVaultFreshnessWithoutGemma(t *testing.T) {
 		t.Fatalf("unexpected Go vault digest: %q err=%v", goDigest, err)
 	}
 
+	pkgPath := filepath.Join(dir, "package.json")
+	put(t, pkgPath, `{"dependencies":{"kafkajs":"1.0.0"}}`)
 	dbPath := filepath.Join(dir, "cache.sqlite")
 	script := `
 import hashlib, json, math, sqlite3, struct, sys, types
@@ -397,11 +411,100 @@ r3 = ns["search"]({"sections": v1_sections, "query": "retries", "vault_dir": vau
 assert r3 == {"error": "vault_changed"}, f"expected vault_changed, got {r3}"
 after_keys = sorted(row[0] for row in db.execute("SELECT key FROM vectors"))
 assert after_keys == v2_keys, "stale v1 run overwrote v2 cache vectors!"
+
+# 4) Concurrent observed repo file edit (e.g. package.json): while slow run uses v1 package.json,
+#    package.json changes to v2 and host B indexes v2. Slow run must abort with observed_changed
+#    and MUST NOT restore v1 package.json vectors.
+pkg_path = Path(sys.argv[7])
+pkg_v1_digest = hashlib.sha256(pkg_path.read_bytes()).hexdigest()
+cur_v_digest = ns["vault_digest"](vault_dir)
+pkg_v1_sections = [["repo://app/package.json / Observed dependencies in app", "Observed dependencies in app", "kafkajs@1.0.0"]]
+r_pkg1 = ns["search"]({
+    "sections": pkg_v1_sections, "query": "", "index_only": True,
+    "vault_dir": vault_dir, "vault_digest": cur_v_digest,
+    "observed_files": [[str(pkg_path), pkg_v1_digest]],
+}, db)
+assert r_pkg1["windows"] == 1 and r_pkg1["computed"] == 1, r_pkg1
+
+pkg_v2_keys = []
+def edit_pkg_v2():
+    pkg_path.write_text('{"dependencies":{"kafkajs":"2.0.0"}}', encoding="utf-8")
+    pkg_v2_digest = hashlib.sha256(pkg_path.read_bytes()).hexdigest()
+    other = sqlite3.connect(db_path, timeout=20, isolation_level=None)
+    pkg_v2_sections = [["repo://app/package.json / Observed dependencies in app", "Observed dependencies in app", "kafkajs@2.0.0"]]
+    rb = ns["search"]({
+        "sections": pkg_v2_sections, "query": "", "index_only": True,
+        "vault_dir": vault_dir, "vault_digest": cur_v_digest,
+        "observed_files": [[str(pkg_path), pkg_v2_digest]],
+    }, other)
+    assert rb["windows"] == 1 and rb["computed"] == 1, rb
+    pkg_v2_keys.extend(sorted(row[0] for row in other.execute("SELECT key FROM vectors")))
+    other.close()
+
+StubEncoder.hook = edit_pkg_v2
+r_pkg_stale = ns["search"]({
+    "sections": pkg_v1_sections, "query": "kafkajs",
+    "vault_dir": vault_dir, "vault_digest": cur_v_digest,
+    "observed_files": [[str(pkg_path), pkg_v1_digest]],
+}, db)
+assert r_pkg_stale == {"error": "observed_changed"}, f"expected observed_changed, got {r_pkg_stale}"
+after_pkg_keys = sorted(row[0] for row in db.execute("SELECT key FROM vectors"))
+assert after_pkg_keys == pkg_v2_keys, "stale package.json run overwrote v2 cache vectors!"
+
 db.close()
 print("CI_PYTHON_CONCURRENCY_OK")
 `
-	out, err := exec.Command(py, "-I", "-B", "-c", script, dir, "project.py", vault, goDigest, dbPath, notePath).CombinedOutput()
+	out, err := exec.Command(py, "-I", "-B", "-c", script, dir, "project.py", vault, goDigest, dbPath, notePath, pkgPath).CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "CI_PYTHON_CONCURRENCY_OK") {
 		t.Fatalf("project.py CI concurrency test failed: err=%v\n%s", err, string(out))
+	}
+}
+
+type mutatingFS struct {
+	base    fs.FS
+	trigger string
+	onOpen  func()
+	fired   bool
+}
+
+func (m *mutatingFS) Open(name string) (fs.File, error) {
+	if !m.fired && name == m.trigger {
+		m.fired = true
+		m.onOpen()
+	}
+	return m.base.Open(name)
+}
+
+func (m *mutatingFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	return fs.ReadDir(m.base, name)
+}
+
+func TestExactLookupRejectsVaultChangedMidRead(t *testing.T) {
+	dir := t.TempDir()
+	vault := filepath.Join(dir, "vault")
+	if err := os.MkdirAll(vault, 0700); err != nil {
+		t.Fatal(err)
+	}
+	aPath := filepath.Join(vault, "a.md")
+	put(t, aPath, "# OrderPlaced.v1\nAllow five retries.\n")
+	put(t, filepath.Join(vault, "b.md"), "# Other\nUnrelated.\n")
+
+	p := openFixture(t, dir, "exact", `{"vault":"vault","model":"none"}`)
+	// Mutate a.md right after it has been read (when b.md is opened during the same walk).
+	p.notes.Files = &mutatingFS{
+		base:    p.notes.Files,
+		trigger: "b.md",
+		onOpen: func() {
+			put(t, aPath, "# OrderPlaced.v1\nAllow two retries.\n")
+		},
+	}
+
+	if page, _, err := p.Ask(t.Context(), ProjectQuery{Query: "OrderPlaced.v1", Exact: true}); err == nil || !strings.Contains(err.Error(), "vault notes changed") {
+		t.Fatalf("expected stale exact lookup rejected, got page=%+v err=%v", page, err)
+	}
+	// Retry must succeed with the fresh "two retries" rule.
+	page, stats, err := p.Ask(t.Context(), ProjectQuery{Query: "OrderPlaced.v1", Exact: true})
+	if err != nil || !stats.Exact || len(page.Matches) != 1 || !strings.Contains(page.Matches[0].Preview, "two retries") {
+		t.Fatalf("expected fresh retry result, got page=%+v stats=%+v err=%v", page, stats, err)
 	}
 }

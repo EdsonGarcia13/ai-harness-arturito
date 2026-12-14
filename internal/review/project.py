@@ -2,6 +2,7 @@
 import hashlib
 import json
 import math
+import os
 import re
 import sqlite3
 import sys
@@ -28,6 +29,20 @@ def verified(path, expected):
     return str(path)
 
 
+def is_reparse_or_link(child):
+    if child.is_symlink():
+        return True
+    if hasattr(child, "is_junction") and child.is_junction():
+        return True
+    try:
+        st = os.lstat(child)
+        if getattr(st, "st_reparse_tag", 0) != 0:
+            return True
+    except OSError:
+        return True
+    return False
+
+
 def vault_digest(vault_dir):
     root = Path(vault_dir)
     if not root.is_dir():
@@ -40,7 +55,7 @@ def vault_digest(vault_dir):
         for child in cur.iterdir():
             name = child.name
             low = name.lower()
-            if name.startswith(".") or low in ("attachments", "adjuntos") or child.is_symlink():
+            if name.startswith(".") or low in ("attachments", "adjuntos") or is_reparse_or_link(child):
                 continue
             rel = f"{prefix}/{name}" if prefix else name
             if child.is_dir():
@@ -194,6 +209,22 @@ def search(req, db):
             if cur_vault != req["vault_digest"]:
                 db.execute("ROLLBACK")
                 return {"error": "vault_changed"}
+        # Verify extracted repository files (e.g. package.json) did not change
+        # while ONNX inference ran outside the SQLite write transaction.
+        for obs_path, obs_digest in req.get("observed_files") or ():
+            try:
+                p_obs = Path(obs_path)
+                if is_reparse_or_link(p_obs) or not p_obs.is_file():
+                    db.execute("ROLLBACK")
+                    return {"error": "observed_changed"}
+                with p_obs.open("rb") as f_obs:
+                    cur_obs = hashlib.file_digest(f_obs, "sha256").hexdigest()
+            except OSError:
+                db.execute("ROLLBACK")
+                return {"error": "observed_changed"}
+            if cur_obs != obs_digest:
+                db.execute("ROLLBACK")
+                return {"error": "observed_changed"}
         existing = {row[0] for row in db.execute("SELECT key FROM vectors")}
         # Restore any used vector evicted concurrently while this run was outside
         # the transaction, as well as newly computed or repaired vectors.

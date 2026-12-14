@@ -217,7 +217,23 @@ type observation struct {
 	section part
 }
 
+func (p *Project) hasExtractRepos() bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	for _, r := range p.repos {
+		if r.Extract {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *Project) observations(ctx context.Context) ([]part, error) {
+	parts, _, err := p.observationsWithFiles(ctx)
+	return parts, err
+}
+
+func (p *Project) observationsWithFiles(ctx context.Context) ([]part, [][2]string, error) {
 	p.extractMu.Lock()
 	defer p.extractMu.Unlock()
 	p.mu.RLock()
@@ -231,17 +247,18 @@ func (p *Project) observations(ctx context.Context) ([]part, error) {
 	sort.Slice(repos, func(i, j int) bool { return repos[i].Name < repos[j].Name })
 	next := map[string]observation{}
 	var parts []part
+	var files [][2]string
 	total, visited := 0, 0
 	for _, repo := range repos {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if root, err := canonical(repo.Path); err != nil || root != repo.Path {
-			return nil, errors.New("registered repository unavailable or redirected")
+			return nil, nil, errors.New("registered repository unavailable or redirected")
 		}
 		root, err := os.OpenRoot(repo.Path)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		err = fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, err error) error {
 			if err != nil {
@@ -309,16 +326,17 @@ func (p *Project) observations(ctx context.Context) ([]part, error) {
 			next[source] = prev
 			if prev.section.body != "" {
 				parts = append(parts, prev.section)
+				files = append(files, [2]string{filepath.Join(repo.Path, filepath.FromSlash(rel)), fmt.Sprintf("%x", digest)})
 			}
 			return nil
 		})
 		root.Close()
 		if err != nil {
-			return nil, fmt.Errorf("cannot extract from %q: %w", repo.Name, err)
+			return nil, nil, fmt.Errorf("cannot extract from %q: %w", repo.Name, err)
 		}
 	}
 	p.extracted = next
-	return parts, nil
+	return parts, files, nil
 }
 
 func skipArtifactDirectory(full, name string) bool {
