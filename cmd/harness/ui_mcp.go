@@ -235,11 +235,18 @@ func resolvePluginProfile(pluginData, activePtr string) (string, error) {
 	if !strings.EqualFold(filepath.Clean(activePtr), filepath.Clean(legacyPtr)) {
 		candidates = append(candidates, legacyPtr)
 	}
-	for _, ptr := range candidates {
+	for i, ptr := range candidates {
 		raw, err := fileutil.Read(ptr)
 		if err == nil {
 			if target := strings.TrimSpace(string(raw)); target != "" {
 				if _, err := os.Stat(target); err == nil {
+					// Persist inherited legacy selection once into the host's own pointer
+					// so later standalone changes to active-profile.txt do not overwrite it.
+					if i > 0 {
+						if err := fileutil.Replace(activePtr, []byte(target+"\n")); err != nil {
+							return "", err
+						}
+					}
 					return target, nil
 				}
 				return "", fmt.Errorf("selected project unavailable: review %s", ptr)

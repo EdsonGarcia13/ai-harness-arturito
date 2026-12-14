@@ -1,8 +1,10 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -76,8 +78,8 @@ func TestSkillInstallPreservesLocalContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := syncDirInPlace(src, dst2, filepath.Join(t.TempDir(), "bak1"), sum); err != nil {
-		t.Fatal(err)
+	if keep, err := syncDirInPlace(src, dst2, filepath.Join(t.TempDir(), "bak1"), sum); err != nil || keep {
+		t.Fatalf("keep=%v err=%v", keep, err)
 	}
 	check(dst2, "SKILL.md", "v3")
 	check(filepath.Join(dst2, "notes"), "guide.md", "now a dir")
@@ -94,19 +96,37 @@ func TestSkillInstallPreservesLocalContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := syncDirInPlace(src, dst2, filepath.Join(t.TempDir(), "bak2"), sum4); err != nil {
-		t.Fatal(err)
+	if keep, err := syncDirInPlace(src, dst2, filepath.Join(t.TempDir(), "bak2"), sum4); err != nil || keep {
+		t.Fatalf("keep=%v err=%v", keep, err)
 	}
 	check(dst2, "notes", "back to file")
 	check(dst2, "SKILL.md", "v4")
 
 	// Mid-sync failure must roll back dst2 to v4 (not leave half-updated files).
 	write(src, "SKILL.md", "v5-broken")
-	if err := syncDirInPlace(src, dst2, filepath.Join(t.TempDir(), "bak3"), "0000000000000000000000000000000000000000000000000000000000000000"); err == nil {
-		t.Fatal("expected digest mismatch error during syncDirInPlace")
+	if keep, err := syncDirInPlace(src, dst2, filepath.Join(t.TempDir(), "bak3"), "0000000000000000000000000000000000000000000000000000000000000000"); err == nil || keep {
+		t.Fatalf("expected clean rollback with keep=false, got keep=%v err=%v", keep, err)
 	}
 	check(dst2, "SKILL.md", "v4")
 	check(dst2, "notes", "back to file")
+
+	// When rollback itself fails, backup must be preserved and its path reported.
+	origApply := applyDirFn
+	t.Cleanup(func() { applyDirFn = origApply })
+	applyDirFn = func(_, _, _ string, writeMarker bool) error {
+		if writeMarker {
+			return errors.New("simulated mid-update lock")
+		}
+		return errors.New("simulated rollback lock")
+	}
+	bak4 := filepath.Join(t.TempDir(), "bak4")
+	keep, err := syncDirInPlace(src, dst2, bak4, sum4)
+	if err == nil || !keep || !strings.Contains(err.Error(), bak4) {
+		t.Fatalf("expected keep=true and backup path in error, got keep=%v err=%v", keep, err)
+	}
+	check(bak4, "SKILL.md", "v4")
+	applyDirFn = origApply
+
 	// Subsequent valid install must still succeed cleanly (marker wasn't corrupted).
 	write(src, "SKILL.md", "v5-good")
 	run(dst2, true)

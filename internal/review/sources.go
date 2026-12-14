@@ -267,6 +267,8 @@ var skipWatchDirs = map[string]bool{
 	"dist": true, "build": true, ".idea": true, ".vscode": true, "__pycache__": true,
 }
 
+const maxWatchScanned = 100000
+
 func scanWatch(w SourceWatch) WatchDiff {
 	out := WatchDiff{Name: w.Name, Expected: w.ManifestSHA256}
 	root, err := canonical(w.resolvedRoot)
@@ -281,6 +283,7 @@ func scanWatch(w SourceWatch) WatchDiff {
 	}
 	files := map[string]string{}
 	var paths []string
+	scanned := 0
 	walkErr := filepath.WalkDir(root, func(full string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -293,10 +296,18 @@ func scanWatch(w SourceWatch) WatchDiff {
 			if strings.HasPrefix(name, ".") || skipWatchDirs[strings.ToLower(name)] {
 				return fs.SkipDir
 			}
+			// Nested Git checkouts have their own boundary; do not fold them into parent watches.
+			if _, statErr := os.Lstat(filepath.Join(full, ".git")); !os.IsNotExist(statErr) {
+				return fs.SkipDir
+			}
 			return nil
 		}
 		if !d.Type().IsRegular() {
 			return nil
+		}
+		scanned++
+		if scanned > maxWatchScanned {
+			return fmt.Errorf("exceeds %d scanned files; narrow the watch root", maxWatchScanned)
 		}
 		rel, err := filepath.Rel(root, full)
 		if err != nil {
@@ -372,30 +383,32 @@ func matchGlob(pattern, target string) bool {
 	return matchSegs(pSegs, tSegs)
 }
 
+// matchSegs runs O(|p| * |t|) dynamic programming so multi-** globs never hit
+// exponential backtracking on deep directory trees.
 func matchSegs(p, t []string) bool {
-	for len(p) > 0 {
-		if p[0] == "**" {
-			for len(p) > 1 && p[1] == "**" {
-				p = p[1:]
+	m, n := len(p), len(t)
+	prev := make([]bool, n+1)
+	curr := make([]bool, n+1)
+	prev[0] = true
+	for i := 1; i <= m; i++ {
+		clear(curr)
+		if p[i-1] == "**" {
+			curr[0] = prev[0]
+			for j := 1; j <= n; j++ {
+				curr[j] = prev[j] || curr[j-1]
 			}
-			if len(p) == 1 {
-				return true
-			}
-			for i := 0; i <= len(t); i++ {
-				if matchSegs(p[1:], t[i:]) {
-					return true
+		} else {
+			for j := 1; j <= n; j++ {
+				if !prev[j-1] {
+					continue
+				}
+				ok, err := path.Match(p[i-1], t[j-1])
+				if err == nil && ok {
+					curr[j] = true
 				}
 			}
-			return false
 		}
-		if len(t) == 0 {
-			return false
-		}
-		ok, err := path.Match(p[0], t[0])
-		if err != nil || !ok {
-			return false
-		}
-		p, t = p[1:], t[1:]
+		prev, curr = curr, prev
 	}
-	return len(t) == 0
+	return prev[n]
 }

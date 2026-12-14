@@ -85,14 +85,43 @@ func TestHostFallbackPreservesLegacyActiveProfile(t *testing.T) {
 	}
 	h1.Close()
 
-	// Enabling ARTURITO_HOST=antigravity must preserve "orders" instead of reverting to "default".
+	// Enabling ARTURITO_HOST=antigravity must preserve "orders" AND persist it to
+	// active-profile-antigravity.txt so later standalone switches do not change it.
 	t.Setenv("ARTURITO_HOST", "antigravity")
 	h2, err := openPluginHost(library)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer h2.Close()
 	if h2.Current().ProfilePath() != orders.Profile {
+		h2.Close()
 		t.Fatalf("expected legacy active-profile.txt to preserve orders (%s), got %s", orders.Profile, h2.Current().ProfilePath())
+	}
+	h2.Close()
+
+	// Standalone host switches active-profile.txt to "payments".
+	t.Setenv("ARTURITO_HOST", "")
+	h3, err := openPluginHost(library)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payments, err := h3.CreateProject(ctx, createProjectInput{Name: "payments"})
+	if err != nil {
+		h3.Close()
+		t.Fatal(err)
+	}
+	h3.Close()
+	if payments.Profile == orders.Profile {
+		t.Fatal("expected distinct payments profile")
+	}
+
+	// Restarting ARTURITO_HOST=antigravity must still reopen "orders", not "payments".
+	t.Setenv("ARTURITO_HOST", "antigravity")
+	h4, err := openPluginHost(library)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h4.Close()
+	if h4.Current().ProfilePath() != orders.Profile {
+		t.Fatalf("antigravity lost persisted selection after standalone switch: want %s, got %s", orders.Profile, h4.Current().ProfilePath())
 	}
 }

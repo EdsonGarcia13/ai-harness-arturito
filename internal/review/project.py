@@ -89,10 +89,16 @@ def search(req, db):
     keywords = set() if semantic_only else terms(query)
     db.execute("PRAGMA trusted_schema=OFF")
     db.execute("PRAGMA secure_delete=ON")
-    db.execute("BEGIN IMMEDIATE")
-    db.execute("CREATE TABLE IF NOT EXISTS vectors (key BLOB PRIMARY KEY, data BLOB NOT NULL)")
-    existing = {row[0] for row in db.execute("SELECT key FROM vectors")}
+    # Load cached vectors in one bulk read and run ONNX inference OUTSIDE any
+    # SQLite write transaction so concurrent hosts never hit database-locked timeouts.
+    cached = {}
+    try:
+        for row_key, row_data in db.execute("SELECT key, data FROM vectors"):
+            cached[row_key] = row_data
+    except sqlite3.OperationalError:
+        pass
     used = set()
+    new_vectors = []
     ranked = []
     count = computed = 0
     for index, (title, heading, body) in enumerate(req["sections"]):
@@ -104,11 +110,13 @@ def search(req, db):
             if count > 4096:
                 return {"error": "capacity"}
             key = hashlib.sha256(encoder.salt + np.asarray(tokens, dtype="<i4").tobytes()).digest()
-            row = db.execute("SELECT data FROM vectors WHERE key=?", (key,)).fetchone()
-            vec = np.frombuffer(row[0], dtype="<f4") if row and len(row[0]) == 768 * 4 else None
+            blob = cached.get(key)
+            vec = np.frombuffer(blob, dtype="<f4") if blob and len(blob) == 768 * 4 else None
             if vec is None or not math.isclose(float(np.linalg.norm(vec)), 1, abs_tol=1e-4):
                 vec = encoder.vector(tokens)
-                db.execute("INSERT OR REPLACE INTO vectors VALUES (?,?)", (key, vec.astype("<f4").tobytes()))
+                raw_vec = vec.astype("<f4").tobytes()
+                cached[key] = raw_vec
+                new_vectors.append((key, raw_vec))
                 computed += 1
             used.add(key)
             if qv is None:
@@ -125,24 +133,39 @@ def search(req, db):
                 best = (score, index, start, end)
         if best:
             ranked.append(best)
-    # The repository edit can finish while an older snapshot waits for SQLite.
-    # Keep that snapshot from replacing the vectors for the newer profile.
-    if req.get("profile"):
-        try:
-            with open(req["profile"], "rb") as profile:
-                current = hashlib.file_digest(profile, "sha256").hexdigest()
-        except OSError:
-            return {"error": "profile_changed"}
-        if current != req["profile_digest"]:
-            return {"error": "profile_changed"}
-    db.executemany("DELETE FROM vectors WHERE key=?", [(key,) for key in existing - used])
-    db.commit()
+    # Acquire the write lock only for the brief atomic verify + persist phase.
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        db.execute("CREATE TABLE IF NOT EXISTS vectors (key BLOB PRIMARY KEY, data BLOB NOT NULL)")
+        # The repository edit can finish while an older snapshot computes embeddings.
+        # Keep that snapshot from replacing the vectors for the newer profile.
+        if req.get("profile"):
+            try:
+                with open(req["profile"], "rb") as profile:
+                    current = hashlib.file_digest(profile, "sha256").hexdigest()
+            except OSError:
+                db.execute("ROLLBACK")
+                return {"error": "profile_changed"}
+            if current != req["profile_digest"]:
+                db.execute("ROLLBACK")
+                return {"error": "profile_changed"}
+        if new_vectors:
+            db.executemany("INSERT OR REPLACE INTO vectors VALUES (?,?)", new_vectors)
+        existing = {row[0] for row in db.execute("SELECT key FROM vectors")}
+        stale = [(key,) for key in existing - used]
+        if stale:
+            db.executemany("DELETE FROM vectors WHERE key=?", stale)
+        db.execute("COMMIT")
+    except Exception:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        raise
     ranked.sort(key=lambda r: -r[0])
     return {"ranked": [r[1:] for r in ranked[:4]], "computed": computed, "windows": count}
 
 
 request = json.load(sys.stdin.buffer)
-database = sqlite3.connect(request["cache"] or ":memory:", timeout=20)
+database = sqlite3.connect(request["cache"] or ":memory:", timeout=20, isolation_level=None)
 try:
     json.dump(search(request, database), sys.stdout, allow_nan=False)
 finally:

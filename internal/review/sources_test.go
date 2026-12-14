@@ -103,3 +103,44 @@ func TestRejectObsoleteProfilesAndInvalidDigests(t *testing.T) {
 		}
 	}
 }
+
+func TestWatchSkipsNestedGitAndPolynomialGlobDP(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []string{
+		filepath.Join(root, "schemas"),
+		filepath.Join(root, "nested", ".git"),
+		filepath.Join(root, "nested", "schemas"),
+	} {
+		if err := os.MkdirAll(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(t, filepath.Join(root, "schemas", "order.avsc"), `{"name":"OrderPlaced"}`)
+	// Nested Git repository inside watched root must not be folded into parent watch.
+	put(t, filepath.Join(root, "nested", "schemas", "child.avsc"), `{"name":"ChildEvent"}`)
+
+	diff := scanWatch(SourceWatch{
+		Name:         "contracts",
+		Patterns:     []string{"**/*.avsc"},
+		resolvedRoot: root,
+	})
+	if diff.Error != "" || diff.FileCount != 1 {
+		t.Fatalf("expected only parent schema watched (skipping nested .git), got %+v", diff)
+	}
+	if _, ok := diff.scannedFile["schemas/order.avsc"]; !ok {
+		t.Fatalf("missing parent schema in scanned files: %+v", diff.scannedFile)
+	}
+
+	// Multi-** glob on deep non-matching path must finish instantaneously (O(|p|*|t|), no exponential backtracking).
+	deepPath := strings.Repeat("a/", 30) + "miss.txt"
+	deepGlob := "**/a/**/a/**/a/**/a/**/a/**/a/**/a/**/target.avsc"
+	if matchGlob(deepGlob, deepPath) {
+		t.Fatal("unexpected glob match on miss.txt")
+	}
+	if !matchGlob("**/schemas/**/*.avsc", "services/orders/schemas/v1/order.avsc") {
+		t.Fatal("expected nested ** glob match")
+	}
+	if !matchGlob("schemas/*.avsc", "schemas/order.avsc") || matchGlob("schemas/*.avsc", "schemas/v1/order.avsc") {
+		t.Fatal("single * must not cross path separator")
+	}
+}

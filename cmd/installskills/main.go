@@ -97,10 +97,13 @@ func install(src, dst string) (bool, error) {
 		return false, err
 	}
 	next, old, backup := filepath.Join(stage, "next"), filepath.Join(stage, "old"), filepath.Join(stage, "backup")
+	keepBackup := false
 	defer func() {
 		// If rollback failed, leave the previous copy intact for recovery.
 		_ = os.RemoveAll(next)
-		_ = os.RemoveAll(backup)
+		if !keepBackup {
+			_ = os.RemoveAll(backup)
+		}
 		_ = os.Remove(stage)
 	}()
 	if err := os.CopyFS(next, os.DirFS(src)); err != nil {
@@ -122,11 +125,12 @@ func install(src, dst string) (bool, error) {
 		if err := os.Rename(dst, old); err != nil {
 			// On Windows, a running host (e.g. Antigravity plugin watcher) can hold a
 			// directory handle that blocks renaming dst while allowing in-place file sync.
-			if syncErr := syncDirInPlace(next, dst, backup, sum); syncErr == nil {
+			preserved, syncErr := syncDirInPlace(next, dst, backup, sum)
+			if syncErr == nil {
 				return true, nil
-			} else {
-				return false, fmt.Errorf("rename failed (%v); in-place sync failed: %w", err, syncErr)
 			}
+			keepBackup = preserved
+			return false, fmt.Errorf("rename failed (%v); in-place sync failed: %w", err, syncErr)
 		}
 	}
 	if err := os.Rename(next, dst); err != nil {
@@ -140,15 +144,19 @@ func install(src, dst string) (bool, error) {
 	return true, os.RemoveAll(old)
 }
 
-func syncDirInPlace(srcDir, dstDir, backupDir, sum string) error {
+var applyDirFn = applyDirInPlace
+
+func syncDirInPlace(srcDir, dstDir, backupDir, sum string) (keepBackup bool, err error) {
 	if err := os.CopyFS(backupDir, os.DirFS(dstDir)); err != nil {
-		return err
+		return false, err
 	}
-	if err := applyDirInPlace(srcDir, dstDir, sum, true); err != nil {
-		_ = applyDirInPlace(backupDir, dstDir, "", false)
-		return err
+	if err := applyDirFn(srcDir, dstDir, sum, true); err != nil {
+		if restoreErr := applyDirFn(backupDir, dstDir, "", false); restoreErr != nil {
+			return true, fmt.Errorf("%w; rollback failed (%v); previous skill saved at %s", err, restoreErr, backupDir)
+		}
+		return false, err
 	}
-	return nil
+	return false, nil
 }
 
 func applyDirInPlace(srcDir, dstDir, wantSum string, writeMarker bool) error {
