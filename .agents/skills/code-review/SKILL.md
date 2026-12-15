@@ -1,44 +1,45 @@
 ---
 name: code-review
-description: Bilingual (EN/ES) Staff-level adversarial code review and verification playbook to audit diffs, Big-O/N+1 complexity, concurrency/locks, partial-failure rollbacks, security/isolation gaps, distributed contract drift, and missing edge-case tests before merging (revisión de código, auditoría nivel staff, validar bugs, complejidad Big-O, concurrencia, regresiones y pruebas).
+description: Review diffs, PRs and fixes in English or Spanish (revisión de código, validar regresiones). Choose depth by risk and recheck prior findings. Works standalone or with Arturito.
 ---
 
-# Staff-Level Adversarial Code Review & Verification Playbook
+Use repository evidence first. Only if a missing rule or contract affects the verdict and Arturito is enabled and authorized for this project, use a scoped lookup such as `route_context` or `trace_impact`. Reuse the result. Respect requests to skip retrieval. Never enable a plugin or switch projects for a review.
 
-> Work seamlessly in the user's language (English, Spanish, or mixed Spanglish). Be genuinely skeptical: passing happy-path tests does not prove a change is production-safe. Never report a bug without reading the actual code and callers/callees first.
+# Risk-based code review
 
-Use this workflow whenever the user asks to review, audit, or validate an implementation, commit range, pull request, or bug fix.
+Review in the user's language. Follow repository instructions and the requested scope. Keep reviews read-only unless fixes are requested. Use isolated fixtures for extra tests.
 
-## 1. Ground the review in the real diff & invariants
-- Inspect **every modified file** in the exact change set (`git status`, `git diff`, or target commit range) line by line — never review from summaries alone, and never skip small fallback/glue files you authored yourself (avoid self-author bias).
-- Read repository guardrails first (e.g., `AGENTS.md`, `CLAUDE.md`, security/architecture docs).
-- When Arturito is configured for the project and changes touch domain rules, service boundaries, schemas, or migrations, run `route_context` / `trace_impact` once to pull verified rules, 1-hop neighbor rules, and contract pointers.
+## Scope and reuse
 
-## 2. Hunt systematically across 8 Staff-level failure classes
-Check every modified file and its immediate callers/callees for:
-1. **Logic, state & nil/null safety:** overwritten fallbacks, nil/null dereferences, off-by-one/boundary checks (`>` vs `>=`), swallowed errors, stale cached config/state in long-lived processes.
-2. **Algorithmic complexity (Big-O) & hot-path efficiency:** nested `O(n²)` loops replaceable by `O(n)` maps/sets, **N+1** DB/HTTP/Kafka/disk-stat calls inside loops, unbounded memory loading instead of streaming/limits/pagination, regexes compiled inside loops or vulnerable to catastrophic backtracking (ReDoS), redundant context/token bloat.
-3. **Concurrency, locks & resource leaks:** holding locks across slow I/O, network calls, or subprocesses (lock contention / timeouts), inconsistent lock ordering (deadlocks), race conditions, non-atomic writes (`truncate+write`) under concurrent readers, leaked file handles/connections/HTTP bodies/goroutines, missing `ctx` cancellation or timeouts. **TOCTOU & freshness check:** whenever a read and a write are separated across a transaction or lock boundary, ask *"What happens if another process modifies or deletes what I read before I commit?"*, reproduce that interleaving, and assert the **persisted state** (not only the success return value). **Validate that source data remains current before persisting derived state or returning evidence, especially after long-running operations.**
-4. **Partial failures, rollbacks, state migration & zero-downtime deployability:** multi-step mutations that leave corrupt half-updated state when step 2 of 3 fails (verify backup/rollback or atomic commit, and confirm recovery backups are preserved if rollback itself fails); **legacy fallback / state migration order-of-operations** (verify state is validated/opened *before* persisting the migrated pointer/config — force a validation failure, fix the upstream source, restart, and verify clean recovery; also trace restart + concurrent edits to the legacy source by another actor); rolling-deploy / expand-contract compatibility (old + new code running concurrently against updated SQL/Liquibase/Avro/API schemas); unbounded retries without backoff/jitter (retry storms).
-5. **Security, isolation & fail-closed behavior:** cross-project or cross-tenant leakage, path traversal/symlink escapes, missing authorization/binding checks, unintended mutation paths in read-only surfaces, logging secrets/tokens/PII.
-6. **Distributed, API & data contracts:** Kafka schema backward compatibility, missing `outbox` on `dual_write`, missing `partition_key` / `idempotency_key` / `dlq`, breaking REST/gRPC payloads, unsafe SQL/Liquibase/MongoDB migrations.
-7. **Cross-OS & encoding edge cases:** Windows vs. POSIX paths, case-sensitive path preservation (e.g. `Controllers/`), UTF-8/accented text/Markdown backticks/BOM/mojibake, file/directory locking during live updates.
-8. **UI, CLI & MCP parity + Staff judgment:** mismatched JSON fields, missing CSS classes, flag/installer inconsistencies across hosts, premature over-engineering or unnecessary dependencies.
+- Establish the base and target. For local work include staged, unstaged and relevant untracked changes. For a PR use its merge base. Inventory all paths, then inspect every hunk in scope, including tests, configuration and small glue changes. Split large diffs by component and disclose any gaps.
+- For a follow-up, verify the last reviewed revision is an ancestor and the earlier findings and scope are available. Inspect the delta since that revision and retest every open finding, including unchanged paths. Rebuild the affected baseline after a rebase, changed assumptions or missing evidence.
+- Read each diff once. Open only the surrounding definitions, callers, contracts and tests needed to resolve a question. Reuse verified evidence while its sources remain current. Expand when behavior crosses boundaries or evidence conflicts.
 
-## 3. Audit test coverage adversarially
-- Verify that tests exercise **failure modes, boundaries, concurrency, rollback, stale/drift paths, and cross-component interactions**, not just the happy path.
-- Flag any new invariant, security boundary, or bug fix that lacks a targeted regression test.
+## Choose depth per change
 
-## 4. Run real verification commands
-- Execute the project's actual build, format, lint/static analysis, unit/integration/race tests, and evaluation suites (e.g., `go mod verify`, `go fmt ./...`, `go vet ./...`, `go test ./...`, eval suites; or `mvn test` / `dotnet test` / `pytest` / `npm test`).
-- Report the exact commands run and their real pass/fail output. Never claim verification passed if a check was skipped or could not run (state residual gaps explicitly).
+Classify by impact, even for a one-line change. Honor requests for deeper review. Escalate uncertain behavior and follow the highest risk across connected changes.
 
-## 5. Present a crisp, prioritized audit report
-- List findings in a severity table (**Critical / High / Medium / Low**) with clickable `file:line` references, the concrete reproduced or proven failure scenario, and the exact fix needed.
-- Strictly separate **production blockers** (`Critical`/`High`) from **medium defects** and **optional polish/nits** (`Low`).
-- If no bugs are found, say so directly and summarize what was checked plus any unverified environments (e.g., live broker or race detector unavailable).
+| Risk | Examples | Verification |
+| --- | --- | --- |
+| Low | Prose, formatting, purely cosmetic edits | Check meaning, links, examples and relevant formatting. Treat executable instructions and changed defaults by their effect. |
+| Medium | Local behavior, refactors, new features | Trace affected callers and failure paths. Check boundaries and run focused tests for changed behavior and adjacent regressions. |
+| High | Concurrency, permissions, money, persistence, migrations, shared contracts | Read critical logic and affected dependencies line by line. Trace invariants end to end. Exercise adverse sequences and verify both responses and durable state. |
 
-## 6. Fix-and-reverify loop (when fixes are requested)
-- Fix confirmed Critical, High, and Medium findings first (plus any quick Low defects).
-- Add a focused regression test for every fixed bug so it cannot return silently.
-- Re-run the full verification suite and confirm a clean diff before committing, updating plugins/binaries, or merging.
+## Apply relevant checks
+
+- **Correctness** — Check boundaries, nil values, fallbacks, stale state and unintended behavior changes.
+- **Performance** — Check complexity, repeated I/O, N+1 queries, resource limits and unnecessary context.
+- **Concurrency** — Check cancellation, lock scope and atomicity. Interleave a second actor between read and commit. Try additions, changes and deletions. Verify freshness before persisting derived state and returning evidence, then inspect stored data and retry.
+- **Recovery** — Fail a middle step and rollback. Verify backup survival, retries, backoff and recovery after restart. Validate before migrating a pointer. Repair the source, restart and check independent selections.
+- **Isolation** — Verify authorization, project boundaries, path handling, read-only operations and sensitive output.
+- **Contracts** — Check old and new producers and consumers, schema compatibility, atomic publication, ordering, idempotency and failed delivery.
+- **Portability** — Check casing, Unicode, links, junctions and file locks where relevant.
+- **Interfaces** — Compare CLI, UI, API and MCP behavior, defaults and error handling. Question unnecessary dependencies.
+
+## Verify and report
+
+Run required project checks at every risk level. Start with the smallest test that can disprove the assumption. Prefer a failing baseline and passing fix. Check for missing regression coverage. Broaden verification for shared changes or unexpected failures. Run the required full suite before recommending a merge.
+
+Keep successful logs compact. Inspect failure details where needed. Lead with confirmed findings by severity, file and line, trigger, impact and smallest fix. Distinguish open risks from proven bugs. For follow-ups mark each prior issue fixed, open or unverified. Include reviewed scope, exact commands and outcomes, skipped checks and residual gaps. If clean, say so briefly.
+
+When asked to fix issues, add regression tests, rerun affected and required checks, and inspect the final diff.

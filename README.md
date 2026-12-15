@@ -396,10 +396,12 @@ Drop `.agents/skills/` into Antigravity, Codex, or compatible agents so you neve
 | Skill | Use When... |
 | --- | --- |
 | **[`arturito`](.agents/skills/arturito/SKILL.md)** | Retrieving project rules, tracing `trace_impact`, enforcing drift checks, and proposing rule approvals |
-| **[`code-review`](.agents/skills/code-review/SKILL.md)** | Adversarial code review & verification: hunting logic/security/contract bugs, verifying edge-case tests, and running full checks before merging |
+| **[`code-review`](.agents/skills/code-review/SKILL.md)** | Review the diff by risk, trace critical changes line by line, and retest unresolved findings on follow-up reviews |
 | **[`sync-to-kafka`](.agents/skills/sync-to-kafka/SKILL.md)** | Migrating sync HTTP/gRPC/DB calls to Kafka (Outbox, schema evolution, partition keys, idempotency, DLQ, phased cutover) |
 | **[`legacy-characterize`](.agents/skills/legacy-characterize/SKILL.md)** | Onboarding onto fragile legacy code, pinning hidden invariants with characterization tests before refactoring |
 | **[`lang-migration`](.agents/skills/lang-migration/SKILL.md)** | Porting services across languages with numeric/wire/error parity, golden fixtures, and strangler-fig rollout |
+
+To use **code review alone**, copy the [`code-review` folder](.agents/skills/code-review/) into your agent's skills directory. It works without a model download, project index or MCP server. Refresh the copy after pulling updates. If you already use the bundled skill, update that installation instead of adding a second copy.
 
 ---
 
