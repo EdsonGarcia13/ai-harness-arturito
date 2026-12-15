@@ -2,6 +2,7 @@ package review
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io/fs"
 	"os"
@@ -249,10 +250,8 @@ print(json.dumps({"res": res, "count": count}))
 	}
 }
 
-// TestProjectPyConcurrencyAndVaultFreshnessWithoutGemma exercises the real
-// project.py transaction, concurrent eviction restore, and vault_changed guard
-// in CI without requiring Gemma ONNX weights or third-party Python packages.
-func TestProjectPyConcurrencyAndVaultFreshnessWithoutGemma(t *testing.T) {
+func pythonWithSQLite(t *testing.T) string {
+	t.Helper()
 	py := strings.TrimSpace(os.Getenv("ARTURITO_PYTHON"))
 	if py == "" {
 		for _, cand := range []string{"python3", "python"} {
@@ -267,6 +266,55 @@ func TestProjectPyConcurrencyAndVaultFreshnessWithoutGemma(t *testing.T) {
 	if py == "" {
 		t.Skip("python with stdlib sqlite3 required")
 	}
+	return py
+}
+
+func TestEmptyRepoSendsCacheGeneration(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"notes", "repo"} {
+		if err := os.Mkdir(filepath.Join(dir, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("ARTURITO_PYTHON", pythonWithSQLite(t))
+	t.Setenv("ARTURITO_MODEL_DIR", dir)
+	p := openFixture(t, dir, "pilot", `{"vault":"notes","model":"gemma2","cache":true,"repos":[{"name":"orders","path":"repo","extract":true}]}`)
+
+	// Check the actual request sent by Go even when there are no observed
+	// files. Simulate a peer publishing between the scan and encoder startup.
+	original := projectEncoder
+	t.Cleanup(func() { projectEncoder = original })
+	projectEncoder = `
+import json, sqlite3, sys
+req = json.load(sys.stdin.buffer)
+db = sqlite3.connect(req["cache"])
+before = db.execute("PRAGMA user_version").fetchone()[0]
+db.execute("PRAGMA user_version = 7")
+db.close()
+assert req["snapshot_gen"] == before
+print('{"windows":0,"computed":0,"ranked":[]}')
+`
+	for _, want := range []int{0, 7} {
+		got, err := readCacheGeneration(t.Context(), p.cache)
+		if err != nil || got != want {
+			t.Fatalf("generation = %d, want %d, err=%v", got, want, err)
+		}
+		if _, err := p.Index(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := readCacheGeneration(ctx, p.cache); err != context.Canceled {
+		t.Fatalf("canceled generation read returned %v", err)
+	}
+}
+
+// TestProjectPyConcurrencyAndVaultFreshnessWithoutGemma exercises the real
+// project.py transaction, concurrent eviction restore, and vault_changed guard
+// in CI without requiring Gemma ONNX weights or third-party Python packages.
+func TestProjectPyConcurrencyAndVaultFreshnessWithoutGemma(t *testing.T) {
+	py := pythonWithSQLite(t)
 
 	dir := t.TempDir()
 	vault := filepath.Join(dir, "vault")
@@ -460,6 +508,7 @@ r_base = ns["search"]({
     "vault_dir": vault_dir, "vault_digest": cur_v_digest,
 }, db)
 assert r_base["windows"] == 1 and db.execute("SELECT count(*) FROM vectors").fetchone()[0] == 1
+snapshot_gen = db.execute("PRAGMA user_version").fetchone()[0]
 
 new_manifest_key = []
 def add_brand_new_manifest():
@@ -481,6 +530,21 @@ r_old_no_manifest = ns["search"]({
 assert "error" not in r_old_no_manifest, r_old_no_manifest
 kept_keys = sorted(row[0] for row in db.execute("SELECT key FROM vectors"))
 assert kept_keys == new_manifest_key and len(kept_keys) == 2, f"older run pruned newly added manifest vector: {len(kept_keys)}"
+
+# 6) Go had already scanned the empty repo when B committed, but Python
+# starts afterwards. Its first SQLite read sees B's generation, not A's.
+stale_request = {"sections": v2_base, "query": "", "index_only": True,
+                 "snapshot_gen": snapshot_gen}
+latest_gen = db.execute("PRAGMA user_version").fetchone()[0]
+assert latest_gen != snapshot_gen
+ns["search"](stale_request, db)
+assert sorted(row[0] for row in db.execute("SELECT key FROM vectors")) == new_manifest_key, "late reader pruned a newer snapshot"
+assert db.execute("PRAGMA user_version").fetchone()[0] == latest_gen
+
+# A fresh snapshot with the same inputs represents a real removal. It must
+# still be able to prune the old dependency without recomputing the note.
+fresh = ns["search"]({**stale_request, "snapshot_gen": latest_gen}, db)
+assert fresh["computed"] == 0 and db.execute("SELECT count(*) FROM vectors").fetchone()[0] == 1
 
 db.close()
 print("CI_PYTHON_CONCURRENCY_OK")

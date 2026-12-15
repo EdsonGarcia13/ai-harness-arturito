@@ -233,10 +233,10 @@ def search(req, db):
         to_write = [(k, v) for k, v in used_vectors.items() if k not in existing or k in recomputed]
         if to_write:
             db.executemany("INSERT OR REPLACE INTO vectors VALUES (?,?)", to_write)
-        # Only prune stale vectors if no concurrent session committed a newer
-        # cache generation while this snapshot ran (avoids deleting vectors
-        # freshly indexed for a newly added manifest such as package.json).
-        stale = [(key,) for key in existing - used_vectors.keys()] if cur_gen == cache_gen else []
+        # A new manifest has no entry in the older observed_files list. Cover
+        # both the repository scan and inference, including generation zero.
+        can_prune = req.get("snapshot_gen", cache_gen) == cache_gen == cur_gen
+        stale = [(key,) for key in existing - used_vectors.keys()] if can_prune else []
         if stale:
             db.executemany("DELETE FROM vectors WHERE key=?", stale)
         if to_write or stale:

@@ -429,6 +429,41 @@ func (p *Project) Index(ctx context.Context) (Stats, error) {
 	return stats, err
 }
 
+// Capture the SQLite generation before enumerating repository files. The
+// encoder starts later, when a different host may already have indexed a new
+// manifest that is absent from this request. Use SQLite itself (including its
+// journal handling), and release the reader before scanning or loading Gemma.
+func readCacheGeneration(ctx context.Context, cache string) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if info, err := os.Lstat(cache); os.IsNotExist(err) {
+		return 0, nil
+	} else if err != nil || !info.Mode().IsRegular() {
+		return 0, errors.New("invalid cache file")
+	}
+	const probe = `
+import sqlite3, sys
+from pathlib import Path
+db = sqlite3.connect(Path(sys.argv[1]).as_uri() + "?mode=ro", uri=True, timeout=20)
+try:
+    print(db.execute("PRAGMA user_version").fetchone()[0])
+finally:
+    db.close()
+`
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	raw, err := exec.CommandContext(ctx, os.Getenv("ARTURITO_PYTHON"), "-I", "-S", "-B", "-c", probe, cache).Output()
+	if ctx.Err() != nil {
+		return 0, ctx.Err()
+	}
+	var generation int
+	if err != nil || json.Unmarshal(raw, &generation) != nil {
+		return 0, errors.New("cannot read vector cache generation: check Python and cache access or retry")
+	}
+	return generation, nil
+}
+
 func (p *Project) retrieve(ctx context.Context, in SearchInput, mode retrievalMode) (EvidencePage, Stats, error) {
 	var result ranking
 	page := EvidencePage{Matches: []Passage{}}
@@ -480,6 +515,14 @@ func (p *Project) retrieve(ctx context.Context, in SearchInput, mode retrievalMo
 	}
 	if mode == exactOnly {
 		return page, Stats{}, nil
+	}
+	guardPruning := mode != keywordsOnly && p.cache != "" && p.hasExtractRepos() && ModelConfigured()
+	var snapshotGen int
+	if guardPruning {
+		snapshotGen, err = readCacheGeneration(ctx, p.cache)
+		if err != nil {
+			return page, Stats{}, err
+		}
 	}
 	// An observation must never satisfy exact contract lookup.
 	observed, observedFiles, err := p.observationsWithFiles(ctx)
@@ -545,6 +588,10 @@ func (p *Project) retrieve(ctx context.Context, in SearchInput, mode retrievalMo
 	}
 	if len(observedFiles) > 0 {
 		request["observed_files"] = observedFiles
+	}
+	// Even an empty repository snapshot can race with the first manifest.
+	if guardPruning {
+		request["snapshot_gen"] = snapshotGen
 	}
 	input, err := json.Marshal(request)
 	if err != nil {
