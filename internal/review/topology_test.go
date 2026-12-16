@@ -8,6 +8,92 @@ import (
 	"testing"
 )
 
+func TestKafkaImpactWarningsByTopicAndEvent(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "vault"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(dir, "topology.json"), `{"services":{
+		"source":{"migration_state":"dual_write","produces":[{"topic":"shared","event":"Created.v1"}]},
+		"sink":{"consumes":[
+			{"topic":"SHARED","event":"created.V1","dlq":"  "},
+			{"topic":"shared","event":"Created.v2","idempotency_key":"id","dlq":"retry"},
+			{"topic":"other","event":"Created.v1","idempotency_key":"id","dlq":"retry"}]},
+		"loop":{"migration_state":"dual_write","produces":[{"topic":"local","event":"Loop.v1"}],
+		        "consumes":[{"topic":"local","event":"Loop.v1"}]}
+	}}`)
+	p := openFixture(t, dir, "test", `{"model":"none","vault":"vault","topology":"topology.json"}`)
+	for _, tc := range []struct {
+		target  string
+		missing []string
+	}{
+		{"source", nil},
+		{"sink", []string{"Created.v2 (shared)", "Created.v1 (other)"}},
+		{"shared", []string{"Created.v2 (shared)"}},
+		{"Created.v1", []string{"Created.v1 (other)"}},
+		{"loop", nil},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
+			impact, err := p.Impact(ImpactInput{Target: tc.target})
+			if err != nil {
+				t.Fatal(err)
+			}
+			all := strings.Join(impact.Warnings, "\n")
+			for _, risk := range []string{"idempotency_key", "DLQ", "partition_key", "outbox=false"} {
+				if strings.Count(all, risk) != 1 {
+					t.Errorf("expected one %s warning, got %s", risk, all)
+				}
+			}
+			if strings.Count(all, "no producer") != len(tc.missing) {
+				t.Errorf("wrong missing producers: %s", all)
+			}
+			for _, pair := range tc.missing {
+				if !strings.Contains(all, pair+" with no producer") {
+					t.Errorf("missing warning for %s: %s", pair, all)
+				}
+			}
+		})
+	}
+}
+
+func TestRouteTopologyHealthAndRecovery(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "vault"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	p := openFixture(t, dir, "test", `{"model":"none","vault":"vault","topology":"private.json"}`)
+	check := func(p *Project, task, mode, status string) {
+		t.Helper()
+		r, err := p.Route(RouteInput{Task: task})
+		if err != nil || r.Mode != mode || string(r.TopologyStatus) != status {
+			t.Errorf("%s: expected %s, got %+v err=%v", task, mode, r, err)
+		}
+		raw, err := json.Marshal(r.Compact())
+		if err != nil || strings.Contains(string(raw), "private.json") ||
+			(status != "" && !strings.Contains(string(raw), `"topology_status":"`+status+`"`)) {
+			t.Errorf("unexpected topology status: %s, %v", raw, err)
+		}
+		_, alerts, err := p.ValidateEvidence(r, nil)
+		if err != nil || (mode == "verify") != strings.Contains(strings.Join(alerts, " "), "topology") {
+			t.Errorf("unexpected warnings: %v, %v", alerts, err)
+		}
+	}
+	const task = "Update the source implementation"
+	check(p, task, "verify", "unavailable")
+	path := filepath.Join(dir, "private.json")
+	for _, bad := range []string{"{", `{"services":{}}`, strings.Repeat(" ", maxTopologyBytes+1)} {
+		put(t, path, bad)
+		check(p, task, "verify", "invalid")
+	}
+	check(p, "Skip Arturito and update source", "skip", "")
+	put(t, path, `{"services":{"source":{}}}`)
+	check(p, task, "mcp", "available")
+	check(p, "Trace impact of unknown service", "mcp", "available")
+	check(p, "Fix an isolated worker pool", "skip", "available")
+	disabled := openFixture(t, dir, "plain", `{"model":"none","vault":"vault"}`)
+	check(disabled, "Trace impact of unknown service", "mcp", "unconfigured")
+}
+
 func TestDistributedKafkaTopologyImpact(t *testing.T) {
 	dir := t.TempDir()
 	scope := strings.Repeat("c", 32)
@@ -272,7 +358,7 @@ func TestGraphRulesVaultBridgeAndTopologyRouting(t *testing.T) {
 		t.Fatalf("expected topology_targets=[checkout-api], got %+v", rt.TopologyTargets)
 	}
 	compactJSON, err := json.Marshal(rt.Compact())
-	if err != nil || !strings.Contains(string(compactJSON), `"topology_targets":["checkout-api"]`) {
+	if err != nil || !strings.Contains(string(compactJSON), `"topology_targets":["checkout-api"]`) || !strings.Contains(string(compactJSON), `"topology_status":"available"`) {
 		t.Fatalf("expected Compact() to preserve topology_targets, got %s err=%v", string(compactJSON), err)
 	}
 
@@ -357,5 +443,17 @@ func TestGraphRulesVaultBridgeAndTopologyRouting(t *testing.T) {
 	after, err := p2.Route(RouteInput{Task: "Refactor checkout-api"})
 	if err != nil || len(after.TopologyTargets) != 1 || after.TopologyTargets[0] != "checkout-api" {
 		t.Fatalf("expected Route() to hot-reload newly configured topology, got %+v err=%v", after, err)
+	}
+
+	// A broken graph must not discard independent reviewed or stale evidence.
+	put(t, filepath.Join(dir, "topology.json"), "{")
+	mixed, err := p.Route(RouteInput{Task: "checkout.v1.outbox payments.v1.idempotency"})
+	if err != nil || mixed.TopologyStatus != TopologyInvalid || mixed.Mode != "verify" || mixed.Reason != "incomplete_evidence" ||
+		len(mixed.Facts) != 2 || mixed.Facts[0].State != "reviewed" || mixed.Facts[1].State != "stale" {
+		t.Fatalf("lost evidence with invalid topology: %+v err=%v", mixed, err)
+	}
+	_, alerts, err := p.ValidateEvidence(mixed, nil)
+	if err != nil || len(alerts) != 2 || !strings.Contains(strings.Join(alerts, " "), "payments.v1.idempotency stale") {
+		t.Fatalf("missing simultaneous alerts: %v err=%v", alerts, err)
 	}
 }

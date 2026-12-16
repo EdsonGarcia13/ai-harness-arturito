@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 
@@ -13,6 +14,24 @@ import (
 )
 
 const maxTopologyBytes = 256 << 10
+
+type TopologyStatus string
+
+const (
+	TopologyUnconfigured TopologyStatus = "unconfigured"
+	TopologyUnavailable  TopologyStatus = "unavailable"
+	TopologyInvalid      TopologyStatus = "invalid"
+	TopologyAvailable    TopologyStatus = "available"
+)
+
+func (s TopologyStatus) needsVerification() bool {
+	return s == TopologyUnavailable || s == TopologyInvalid
+}
+
+var (
+	errTopologyUnavailable  = errors.New("topology file unavailable")
+	errTopologyUnconfigured = errors.New("topology is not configured in this profile")
+)
 
 type Topology struct {
 	Services map[string]ServiceSpec `json:"services"`
@@ -177,12 +196,15 @@ var validMigrationStates = map[string]bool{
 func loadTopologyFile(file string) (Topology, error) {
 	f, err := fileutil.Open(file)
 	if err != nil {
-		return Topology{}, fmt.Errorf("cannot open topology file: %w", err)
+		return Topology{}, fmt.Errorf("%w: %w", errTopologyUnavailable, err)
 	}
 	defer f.Close()
 	raw, err := io.ReadAll(io.LimitReader(f, maxTopologyBytes+1))
-	if err != nil || len(raw) > maxTopologyBytes {
-		return Topology{}, errors.New("topology file unreadable or exceeds 256 KiB")
+	if err != nil {
+		return Topology{}, fmt.Errorf("%w: %w", errTopologyUnavailable, err)
+	}
+	if len(raw) > maxTopologyBytes {
+		return Topology{}, errors.New("topology file exceeds 256 KiB")
 	}
 	var top Topology
 	dec := json.NewDecoder(bytes.NewReader(bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf"))))
@@ -234,7 +256,7 @@ func (p *Project) loadTopology() (Topology, error) {
 	path := p.topologyPath
 	p.mu.RUnlock()
 	if path == "" {
-		return Topology{}, errors.New("topology is not configured in this profile")
+		return Topology{}, errTopologyUnconfigured
 	}
 	return loadTopologyFile(path)
 }
@@ -348,64 +370,106 @@ func (p *Project) serviceImpact(top Topology, name string, spec ServiceSpec) Imp
 			}
 		}
 	}
-	// Produced events + who consumes them.
+	// Index only the opposite ends of this service's Kafka edges. Collect
+	// each participating declaration once, including self-consumption.
+	downstream := make(map[kafkaPair][]EventConsumerRef)
+	upstream := make(map[kafkaPair][]EventProducerRef)
 	for _, prod := range spec.Produces {
-		pi := ProducedImpact{EventEdge: prod}
-		for _, other := range svcNames {
-			s := top.Services[other]
-			for _, cons := range s.Consumes {
-				if strings.EqualFold(cons.Topic, prod.Topic) && strings.EqualFold(cons.Event, prod.Event) {
-					pi.Consumers = append(pi.Consumers, EventConsumerRef{
-						Service: other, Owner: s.Owner, Repo: s.Repo,
-						Topic: cons.Topic, Event: cons.Event, ConsumerGroup: cons.ConsumerGroup,
-						IdempotencyKey: cons.IdempotencyKey, DLQ: cons.DLQ, Ordering: cons.Ordering,
-					})
-				}
-			}
-		}
-		out.Warnings = appendProducerWarnings(out.Warnings, name, spec.MigrationState, prod.Event, prod.PartitionKey, prod.Outbox)
-		out.Produces = append(out.Produces, pi)
+		downstream[kafkaKey(prod.Topic, prod.Event)] = nil
 	}
-	// Consumed events + who produces them.
 	for _, cons := range spec.Consumes {
-		ci := ConsumedImpact{ConsumeEdge: cons}
-		for _, other := range svcNames {
-			s := top.Services[other]
-			for _, prod := range s.Produces {
-				if strings.EqualFold(prod.Topic, cons.Topic) && strings.EqualFold(prod.Event, cons.Event) {
-					ci.Producers = append(ci.Producers, EventProducerRef{
-						Service: other, Owner: s.Owner, Repo: s.Repo,
-						Topic: prod.Topic, Event: prod.Event, Schema: prod.Schema,
-						PartitionKey: prod.PartitionKey, Outbox: prod.Outbox, Delivery: prod.Delivery,
-					})
+		upstream[kafkaKey(cons.Topic, cons.Event)] = nil
+	}
+	var producers []EventProducerRef
+	var consumers []EventConsumerRef
+	for _, other := range svcNames {
+		s := top.Services[other]
+		for _, prod := range s.Produces {
+			id := kafkaKey(prod.Topic, prod.Event)
+			_, related := upstream[id]
+			if other == name || related {
+				ref := producerRef(other, s, prod)
+				producers = append(producers, ref)
+				if related {
+					upstream[id] = append(upstream[id], ref)
 				}
 			}
 		}
-		if len(ci.Producers) == 0 {
-			out.Warnings = append(out.Warnings, fmt.Sprintf("consumer %q reads %s (%s) with no producer in topology", name, cons.Event, cons.Topic))
+		for _, cons := range s.Consumes {
+			id := kafkaKey(cons.Topic, cons.Event)
+			_, related := downstream[id]
+			if other == name || related {
+				ref := consumerRef(other, s, cons)
+				consumers = append(consumers, ref)
+				if related {
+					downstream[id] = append(downstream[id], ref)
+				}
+			}
 		}
-		if strings.TrimSpace(cons.IdempotencyKey) == "" {
-			out.Warnings = append(out.Warnings, fmt.Sprintf("consumer %q for %s has no idempotency_key declared", name, cons.Event))
-		}
-		if strings.TrimSpace(cons.DLQ) == "" {
-			out.Warnings = append(out.Warnings, fmt.Sprintf("consumer %q for %s has no DLQ declared", name, cons.Event))
-		}
-		out.Consumes = append(out.Consumes, ci)
 	}
+	for _, prod := range spec.Produces {
+		out.Produces = append(out.Produces, ProducedImpact{EventEdge: prod, Consumers: downstream[kafkaKey(prod.Topic, prod.Event)]})
+	}
+	for _, cons := range spec.Consumes {
+		out.Consumes = append(out.Consumes, ConsumedImpact{ConsumeEdge: cons, Producers: upstream[kafkaKey(cons.Topic, cons.Event)]})
+	}
+	out.Warnings = append(out.Warnings, kafkaWarnings(top, producers, consumers)...)
 	out.Rules, out.Warnings = p.resolveLinkedRules(spec.Rules, out.Warnings)
 	out.NeighborRules, out.Warnings = p.resolveNeighborRules(top, name, spec, out, out.Warnings)
 	out.Contracts, out.Warnings = p.findVaultContracts(serviceContractEntities(name, spec), out.Warnings)
 	return out
 }
 
-func appendProducerWarnings(warnings []string, service, migration, event, partition string, outbox bool) []string {
-	if strings.EqualFold(strings.TrimSpace(migration), "dual_write") && !outbox {
-		warnings = append(warnings, fmt.Sprintf("dual_write producer %q for %s has outbox=false (risk of DB/Kafka divergence)", service, event))
+// Both dimensions matter: one topic can carry multiple event versions, and
+// the same event can be published on more than one topic.
+type kafkaPair struct{ topic, event string }
+
+func kafkaKey(topic, event string) kafkaPair {
+	return kafkaPair{strings.ToLower(topic), strings.ToLower(event)}
+}
+
+func producerRef(name string, s ServiceSpec, prod EventEdge) EventProducerRef {
+	return EventProducerRef{
+		Service: name, Owner: s.Owner, Repo: s.Repo,
+		Topic: prod.Topic, Event: prod.Event, Schema: prod.Schema,
+		PartitionKey: prod.PartitionKey, Outbox: prod.Outbox, Delivery: prod.Delivery,
 	}
-	if strings.TrimSpace(partition) == "" {
-		warnings = append(warnings, fmt.Sprintf("producer %q for %s has no partition_key declared", service, event))
+}
+
+func consumerRef(name string, s ServiceSpec, cons ConsumeEdge) EventConsumerRef {
+	return EventConsumerRef{
+		Service: name, Owner: s.Owner, Repo: s.Repo,
+		Topic: cons.Topic, Event: cons.Event, ConsumerGroup: cons.ConsumerGroup,
+		IdempotencyKey: cons.IdempotencyKey, DLQ: cons.DLQ, Ordering: cons.Ordering,
 	}
-	return warnings
+}
+
+func kafkaWarnings(top Topology, producers []EventProducerRef, consumers []EventConsumerRef) []string {
+	var warnings []string
+	produced := make(map[kafkaPair]bool, len(producers))
+	for _, prod := range producers {
+		produced[kafkaKey(prod.Topic, prod.Event)] = true
+		migration := top.Services[prod.Service].MigrationState
+		if strings.EqualFold(strings.TrimSpace(migration), "dual_write") && !prod.Outbox {
+			warnings = append(warnings, fmt.Sprintf("dual_write producer %q for %s has outbox=false (risk of DB/Kafka divergence) on topic %q", prod.Service, prod.Event, prod.Topic))
+		}
+		if strings.TrimSpace(prod.PartitionKey) == "" {
+			warnings = append(warnings, fmt.Sprintf("producer %q for %s has no partition_key declared on topic %q", prod.Service, prod.Event, prod.Topic))
+		}
+	}
+	for _, cons := range consumers {
+		if !produced[kafkaKey(cons.Topic, cons.Event)] {
+			warnings = append(warnings, fmt.Sprintf("consumer %q reads %s (%s) with no producer in topology", cons.Service, cons.Event, cons.Topic))
+		}
+		if strings.TrimSpace(cons.IdempotencyKey) == "" {
+			warnings = append(warnings, fmt.Sprintf("consumer %q for %s has no idempotency_key declared on topic %q", cons.Service, cons.Event, cons.Topic))
+		}
+		if strings.TrimSpace(cons.DLQ) == "" {
+			warnings = append(warnings, fmt.Sprintf("consumer %q for %s has no DLQ declared on topic %q", cons.Service, cons.Event, cons.Topic))
+		}
+	}
+	sort.Strings(warnings)
+	return slices.Compact(warnings)
 }
 
 func (p *Project) eventOrTopicImpact(top Topology, target string) (ImpactResult, bool) {
@@ -434,11 +498,7 @@ func (p *Project) eventOrTopicImpact(top Topology, target string) (ImpactResult,
 					canonicalTarget = prod.Event
 				}
 				involved = true
-				producers = append(producers, EventProducerRef{
-					Service: name, Owner: s.Owner, Repo: s.Repo,
-					Topic: prod.Topic, Event: prod.Event, Schema: prod.Schema,
-					PartitionKey: prod.PartitionKey, Outbox: prod.Outbox, Delivery: prod.Delivery,
-				})
+				producers = append(producers, producerRef(name, s, prod))
 			}
 		}
 		for _, cons := range s.Consumes {
@@ -454,11 +514,7 @@ func (p *Project) eventOrTopicImpact(top Topology, target string) (ImpactResult,
 					canonicalTarget = cons.Event
 				}
 				involved = true
-				consumers = append(consumers, EventConsumerRef{
-					Service: name, Owner: s.Owner, Repo: s.Repo,
-					Topic: cons.Topic, Event: cons.Event, ConsumerGroup: cons.ConsumerGroup,
-					IdempotencyKey: cons.IdempotencyKey, DLQ: cons.DLQ, Ordering: cons.Ordering,
-				})
+				consumers = append(consumers, consumerRef(name, s, cons))
 			}
 		}
 		for _, e := range s.SyncCalls {
@@ -485,21 +541,7 @@ func (p *Project) eventOrTopicImpact(top Topology, target string) (ImpactResult,
 	if matchedTopic && !matchedEvent {
 		kind = "topic"
 	}
-	var warnings []string
-	if len(producers) == 0 && len(consumers) > 0 {
-		warnings = append(warnings, fmt.Sprintf("%s %q has consumers but no producer in topology", kind, canonicalTarget))
-	}
-	for _, prod := range producers {
-		warnings = appendProducerWarnings(warnings, prod.Service, top.Services[prod.Service].MigrationState, prod.Event, prod.PartitionKey, prod.Outbox)
-	}
-	for _, cons := range consumers {
-		if strings.TrimSpace(cons.IdempotencyKey) == "" {
-			warnings = append(warnings, fmt.Sprintf("consumer %q for %s has no idempotency_key declared", cons.Service, cons.Event))
-		}
-		if strings.TrimSpace(cons.DLQ) == "" {
-			warnings = append(warnings, fmt.Sprintf("consumer %q for %s has no DLQ declared", cons.Service, cons.Event))
-		}
-	}
+	warnings := kafkaWarnings(top, producers, consumers)
 	var ruleKeys []string
 	version := versionOf(terms(canonicalTarget))
 	for k := range ruleSet {
@@ -880,14 +922,17 @@ func (p *Project) findVaultContracts(entities []string, warnings []string) ([]Co
 
 // matchTopologyTargets finds topology services, topics, or events explicitly
 // mentioned in a task prompt (including hyphenated/dotted names) and returns
-// both the canonical target names and any directly linked rule keys.
-func (p *Project) matchTopologyTargets(text string) ([]string, []string) {
-	if !p.TopologyEnabled() {
-		return nil, nil
-	}
+// the canonical target names, directly linked rule keys and file status.
+func (p *Project) matchTopologyTargets(text string) ([]string, []string, TopologyStatus) {
 	top, err := p.loadTopology()
+	if errors.Is(err, errTopologyUnconfigured) {
+		return nil, nil, TopologyUnconfigured
+	}
+	if errors.Is(err, errTopologyUnavailable) {
+		return nil, nil, TopologyUnavailable
+	}
 	if err != nil {
-		return nil, nil
+		return nil, nil, TopologyInvalid
 	}
 	lower := foldSpanish(text)
 	targetSet := map[string]string{}
@@ -950,7 +995,7 @@ func (p *Project) matchTopologyTargets(text string) ([]string, []string) {
 		}
 	}
 	if len(targetSet) == 0 {
-		return nil, nil
+		return nil, nil, TopologyAvailable
 	}
 	targets := make([]string, 0, len(targetSet))
 	for _, v := range targetSet {
@@ -962,7 +1007,7 @@ func (p *Project) matchTopologyTargets(text string) ([]string, []string) {
 		rules = append(rules, k)
 	}
 	sort.Strings(rules)
-	return targets, rules
+	return targets, rules, TopologyAvailable
 }
 
 func isIdentByte(b byte) bool {
@@ -1015,8 +1060,8 @@ func (p *Project) auditTopology() []string {
 	}
 	var issues []string
 	svcNames := sortedServiceNames(top.Services)
-	produced := map[string]bool{}
-	consumed := map[string]bool{}
+	produced := map[kafkaPair]bool{}
+	consumed := map[kafkaPair]bool{}
 	for _, name := range svcNames {
 		s := top.Services[name]
 		if s.Repo != "" {
@@ -1033,8 +1078,7 @@ func (p *Project) auditTopology() []string {
 			}
 		}
 		for _, prod := range s.Produces {
-			id := strings.ToLower(prod.Topic + "\x00" + prod.Event)
-			produced[id] = true
+			produced[kafkaKey(prod.Topic, prod.Event)] = true
 			if strings.EqualFold(s.MigrationState, "dual_write") && !prod.Outbox {
 				issues = append(issues, fmt.Sprintf("service %q is dual_write on %s without outbox=true", name, prod.Event))
 			}
@@ -1043,8 +1087,7 @@ func (p *Project) auditTopology() []string {
 			}
 		}
 		for _, cons := range s.Consumes {
-			id := strings.ToLower(cons.Topic + "\x00" + cons.Event)
-			consumed[id] = true
+			consumed[kafkaKey(cons.Topic, cons.Event)] = true
 			if strings.TrimSpace(cons.IdempotencyKey) == "" {
 				issues = append(issues, fmt.Sprintf("service %q consumes %s without idempotency_key", name, cons.Event))
 			}
@@ -1055,8 +1098,7 @@ func (p *Project) auditTopology() []string {
 	}
 	for id := range consumed {
 		if !produced[id] {
-			parts := strings.SplitN(id, "\x00", 2)
-			issues = append(issues, fmt.Sprintf("event %s on topic %s has consumers but no producer", parts[1], parts[0]))
+			issues = append(issues, fmt.Sprintf("event %s on topic %s has consumers but no producer", id.event, id.topic))
 		}
 	}
 	sort.Strings(issues)

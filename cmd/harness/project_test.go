@@ -225,17 +225,48 @@ func TestDistributedProjectCLIAndMCP(t *testing.T) {
 		t.Fatal("expected observed warning in registered repo CWD:", string(hookBytes))
 	}
 
-	// Newly added schema triggers explicit drift alert inside arturito_prompt without restarting MCP!
+	// Break the graph while the session is running. CLI and MCP must agree,
+	// and the optional warning-only hook must alert even without selected keys.
+	if err := os.WriteFile(initRep.Topology, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const task = "Update the adapter"
+	route, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "route_context", Arguments: review.RouteInput{Task: task}})
+	if err != nil || route.IsError {
+		t.Fatal(route, err)
+	}
+	cmd := exec.CommandContext(ctx, exe, "route", "--compact", "--profile", initRep.Profile)
+	cmd.Stdin = strings.NewReader(task)
+	raw, err := cmd.CombinedOutput()
+	var compact map[string]any
+	if err != nil || json.Unmarshal(raw, &compact) != nil || !reflect.DeepEqual(compact, route.StructuredContent) ||
+		compact["mode"] != "verify" || compact["topology_status"] != "invalid" {
+		t.Fatal("CLI/MCP topology mismatch:", string(raw), route.StructuredContent, err)
+	}
+	alert, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "arturito_prompt", Arguments: submitInput{Prompt: task, CWD: repoDir}})
+	if err != nil || alert.IsError || !strings.Contains(mustJSON(t, alert.StructuredContent), "topology invalid") {
+		t.Fatal("missing topology alert:", alert, err)
+	}
+
+	// A broken graph must not mask a new schema drift alert.
 	if err := os.WriteFile(filepath.Join(repoDir, "schemas", "OrderCancelled.v1.avsc"), []byte(`{"name":"OrderCancelled"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	driftRes, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "arturito_prompt", Arguments: submitInput{Prompt: "Check orders v1 outbox", CWD: repoDir}})
+	driftRes, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "arturito_prompt", Arguments: submitInput{Prompt: task, CWD: repoDir}})
 	if err != nil || driftRes.IsError {
 		t.Fatal(driftRes, err)
 	}
 	driftBytes, _ := json.Marshal(driftRes.StructuredContent)
 	if !strings.Contains(string(driftBytes), "drift alert") || !strings.Contains(string(driftBytes), "OrderCancelled.v1.avsc") {
 		t.Fatal("expected watch drift alert naming new schema:", string(driftBytes))
+	}
+	// Repairing topology must leave the existing watch drift pending.
+	if err := os.WriteFile(initRep.Topology, []byte(topJSON), 0600); err != nil {
+		t.Fatal(err)
+	}
+	driftRes, err = sess.CallTool(ctx, &mcp.CallToolParams{Name: "arturito_prompt", Arguments: submitInput{Prompt: "Check orders v1 outbox", CWD: repoDir}})
+	if err != nil || driftRes.IsError || !strings.Contains(mustJSON(t, driftRes.StructuredContent), "drift alert") {
+		t.Fatal("lost drift after topology repair:", driftRes, err)
 	}
 }
 
@@ -473,6 +504,10 @@ func TestPromptHookOptIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("ARTURITO_PROFILE", project.Profile)
+	graphOnly := filepath.Join(filepath.Dir(project.Profile), "graph.profile.json")
+	if err := os.WriteFile(graphOnly, []byte(`{"model":"none","vault":"vault","topology":"topology.json"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	for _, args := range [][]string{{"mcp", "--prompt-hook"}, {"mcp", "--vault", project.Vault, "--prompt-hook"}} {
 		b, err := exec.CommandContext(ctx, exe, args...).CombinedOutput()
 		if err == nil || !strings.Contains(string(b), "--prompt-hook requires") {
@@ -481,6 +516,7 @@ func TestPromptHookOptIn(t *testing.T) {
 	}
 	for name, args := range map[string][]string{
 		"profile": {"mcp", "--profile", project.Profile},
+		"graph":   {"mcp", "--profile", graphOnly},
 		"ui":      {"mcp", "--profile", project.Profile, "--ui"},
 		"plugin":  {"mcp", "--plugin-data", filepath.Join(dir, "plugin")},
 	} {
@@ -515,7 +551,7 @@ func TestPromptHookOptIn(t *testing.T) {
 				return tools
 			}
 			plain := catalog()
-			if plain["arturito_prompt"] || !plain["route_context"] || !plain["ask_project"] || !plain["recall_reviewed"] || !plain["trace_impact"] || plain["arturito_dashboard"] != (name != "profile") {
+			if plain["arturito_prompt"] || !plain["route_context"] || !plain["ask_project"] || plain["recall_reviewed"] != (name != "graph") || !plain["trace_impact"] || plain["arturito_dashboard"] != (name == "ui" || name == "plugin") {
 				t.Fatal(plain)
 			}
 			if disabled := catalog("--prompt-hook=false"); !reflect.DeepEqual(plain, disabled) {

@@ -337,6 +337,10 @@ echo 'Check order retries v1' | harness route --compact --profile /path/to/pilot
 
 A clean match returns a table of reviewed rows with field names, exceptions, citations and review times. An uncertain result keeps the full status for each selected key. Reuse current evidence already in the conversation. Look up missing facts again after context loss. A change to a linked source or test requires verification.
 
+`route` and `route_context` report `topology_status` unless you explicitly skip Arturito. An `available` graph with no matching targets leaves impact unresolved. An `unconfigured` profile can still use reviewed rules. If a configured file is `unavailable` or `invalid`, routing returns `verify`. Check the profile and run `harness doctor --profile <file> --strict` before relying on the graph again.
+
+For Kafka, service, topic and event lookups check both ends of the selected edges. Arturito matches a producer by topic and exact event version together. A producer for another version on a shared topic cannot satisfy that check.
+
 ### Optional prompt hook
 
 By default the MCP server neither lists nor accepts calls to `arturito_prompt`. On-demand evidence checks, CLI commands and dashboard features work independently. To opt in, add `--prompt-hook` to the server arguments and restart it.

@@ -14,6 +14,9 @@ func (p *Project) ValidateEvidence(r RouteResult, prior EvidenceState) (Evidence
 	const maxKeys = 16
 	next := make(EvidenceState)
 	var alerts []string
+	if r.TopologyStatus.needsVerification() {
+		alerts = append(alerts, "topology "+string(r.TopologyStatus)+" (impact unknown)")
+	}
 	current := map[string]bool{}
 	check := func(f ReviewedFact) {
 		current[f.Key] = true

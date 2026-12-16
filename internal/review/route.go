@@ -17,6 +17,7 @@ type RouteResult struct {
 	Mode            string         `json:"mode"`
 	Reason          string         `json:"reason"`
 	Facts           []ReviewedFact `json:"facts,omitempty"`
+	TopologyStatus  TopologyStatus `json:"topology_status,omitempty"`
 	TopologyTargets []string       `json:"topology_targets,omitempty"`
 	More            bool           `json:"more,omitempty"`
 }
@@ -154,6 +155,29 @@ func (p *Project) Route(in RouteInput) (RouteResult, error) {
 	if err := p.maybeReloadProfile(); err != nil {
 		return RouteResult{}, err
 	}
+	targets, keys, status := p.matchTopologyTargets(text)
+	result, err := p.routeEvidence(text, lower, targets, keys)
+	if err != nil {
+		return RouteResult{}, err
+	}
+	result.TopologyStatus = status
+	if status.needsVerification() {
+		// A failed lookup cannot rule out a service match. Keep independent
+		// evidence and any more specific verification or version reason.
+		if result.Mode == "skip" {
+			if err := p.CheckSources(); err != nil {
+				return RouteResult{}, err
+			}
+		}
+		if result.Mode == "skip" || result.Mode == "preload" || result.Reason == "discovery" {
+			result.Reason = "topology_" + string(status)
+		}
+		result.Mode = "verify"
+	}
+	return result.withinBudget(), nil
+}
+
+func (p *Project) routeEvidence(text, lower string, topTargets, topRuleKeys []string) (RouteResult, error) {
 	p.mu.RLock()
 	extraAliases := p.aliases
 	p.mu.RUnlock()
@@ -161,7 +185,6 @@ func (p *Project) Route(in RouteInput) (RouteResult, error) {
 	normalized := normalizeVersion.ReplaceAllString(text, "v$1")
 	ws := routeWords(normalized, extraAliases)
 	editorial := editorialOnly.MatchString(lower)
-	topTargets, topRuleKeys := p.matchTopologyTargets(text)
 	isGeneric := genericTask.MatchString(strings.TrimLeft(lower, "¿ ")) &&
 		len(topTargets) == 0 &&
 		!hasWord(ws, "our", "this", "here", "current", "project", "nuestro", "nuestra", "aqui", "este", "esta", "actual", "arturito", "rule", "repository") &&
@@ -316,20 +339,29 @@ func (p *Project) Route(in RouteInput) (RouteResult, error) {
 	if editorial && result.Mode == "preload" {
 		return RouteResult{Mode: "skip", Reason: "editorial"}, nil
 	}
+	return result, nil
+}
+
+func (result RouteResult) withinBudget() RouteResult {
+	if len(result.Facts) == 0 {
+		return result
+	}
 	if raw, err := json.Marshal(result); err != nil || len(raw) > 3200 {
 		// A budget limit may defer evidence retrieval, never the warning.
+		result.More = true
+		facts := result.Facts
+		result.Facts = nil
 		if result.Mode == "verify" {
-			alert := RouteResult{Mode: "verify", Reason: result.Reason, TopologyTargets: topTargets, More: true}
-			for _, f := range result.Facts {
+			for _, f := range facts {
 				if f.State != "reviewed" {
-					alert.Facts = append(alert.Facts, ReviewedFact{Key: f.Key, State: f.State, NeedsTest: f.NeedsTest})
+					result.Facts = append(result.Facts, ReviewedFact{Key: f.Key, State: f.State, NeedsTest: f.NeedsTest})
 				}
 			}
-			return alert, nil
+		} else {
+			result.Mode, result.Reason = "mcp", "context_budget"
 		}
-		return RouteResult{Mode: "mcp", Reason: "context_budget", TopologyTargets: topTargets, More: true}, nil
 	}
-	return result, nil
+	return result
 }
 
 // Compact removes repeated field names only. Never flatten an uncertain claim
@@ -368,10 +400,11 @@ func (r RouteResult) Compact() any {
 		rows = append(rows, row)
 	}
 	return struct {
-		Mode            string     `json:"mode"`
-		At              string     `json:"reviewed_at,omitempty"`
-		TopologyTargets []string   `json:"topology_targets,omitempty"`
-		Fields          []string   `json:"fields"`
-		Rows            [][]string `json:"reviewed"`
-	}{r.Mode, at, r.TopologyTargets, fields, rows}
+		Mode            string         `json:"mode"`
+		At              string         `json:"reviewed_at,omitempty"`
+		TopologyStatus  TopologyStatus `json:"topology_status,omitempty"`
+		TopologyTargets []string       `json:"topology_targets,omitempty"`
+		Fields          []string       `json:"fields"`
+		Rows            [][]string     `json:"reviewed"`
+	}{r.Mode, at, r.TopologyStatus, r.TopologyTargets, fields, rows}
 }
